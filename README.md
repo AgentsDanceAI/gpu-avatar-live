@@ -1,43 +1,118 @@
-# gpu-avatar-live
+<h1 align="center">gpu-avatar-live</h1>
 
-**单卡实时数字人直播**：把 [locavatar](https://github.com/locraftapp/locavatar)（Vidu S3 Avatar Mini 的单卡 C++ 实现）接成一个能直播的服务。服务器只管发「数字人要说的话」（PCM），显卡机负责出画面，直接推 RTMP 到直播平台，同时把画面回传给网页播放。
+<p align="center">
+  <b>一张显卡，开一场 24 小时的实时数字人直播</b><br>
+  把 <a href="https://github.com/locraftapp/locavatar">locavatar</a>（Vidu S3 Avatar Mini 的单卡 C++/CUDA 实现）接成能直播的服务：大模型说话、接弹幕、谢礼物，显卡实时出画面，直接推流到抖音 / B 站 / 视频号，网页里同步看真画面。
+</p>
 
-*Turn [locavatar](https://github.com/locraftapp/locavatar) (single-GPU Vidu S3 Avatar Mini) into a live-streaming digital human: your server sends speech PCM over WebSocket; the GPU box renders, pushes RTMP, and streams fragmented MP4 back for in-browser playback.*
+<p align="center">
+  <b>简体中文</b> · <a href="README.en.md">English</a>
+</p>
 
-- 在 **RTX PRO 6000** 上实测：768×1280 输出 **45 fps**；768×1152 输出约 49 fps。直播只要 24 fps，余量很大。
-- 显卡机**主动连**服务器，不用开端口。很多算力平台开对外端口要额外认证，比如 AutoDL 的自定义服务要实名。
-- 没人说话时放待机画面，说话片段和待机之间做交叉淡化，看不出接缝。
-- 画面右下角默认带「AI 生成 · Powered by Vidu S3」角标（许可要求，见文末）。
+<p align="center">
+  <a href="#-快速开始"><img src="https://img.shields.io/badge/快速开始-跑起来-06B6D4?style=for-the-badge" alt="快速开始"></a>
+  <a href="#-为什么做这个"><img src="https://img.shields.io/badge/先看-背景-F59E0B?style=for-the-badge" alt="先看背景"></a>
+  <a href="#-实测"><img src="https://img.shields.io/badge/实测-45_fps-8B5CF6?style=for-the-badge" alt="实测 45 fps"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT"></a>
+</p>
 
-```
-你的服务器 ──WS (PCM / 指令)──▶ worker.py ──stdin──▶ vidu_generate --live-worker
-                                   │◀──stdout (RGB 帧 + 48k 声音)──┘
-                                   ├── RTMP ──▶ 抖音 / B 站 / 视频号 …
-                                   └── 分片 MP4 / 预览 JPEG ──WS──▶ 你的服务器 ──▶ 网页 (MediaSource)
-```
+<p align="center">
+  <img src="https://img.shields.io/badge/CUDA-12.8_·_sm__120a-76B900?logo=nvidia&logoColor=white" alt="CUDA 12.8 · sm_120a">
+  <img src="https://img.shields.io/badge/GPU-RTX_5090_·_PRO_6000-76B900?logo=nvidia&logoColor=white" alt="RTX 5090 · RTX PRO 6000">
+  <img src="https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/输出-RTMP_·_fMP4_·_WebSocket-111111" alt="RTMP · fMP4 · WebSocket">
+  <a href="https://github.com/AgentsDanceAI/gpu-avatar-live/discussions"><img src="https://img.shields.io/github/discussions/AgentsDanceAI/gpu-avatar-live?logo=github&label=Discussions&color=24292F" alt="Discussions"></a>
+  <a href="https://x.com/AgentsDanceAI"><img src="https://img.shields.io/badge/X-@AgentsDanceAI-000000?logo=x&logoColor=white" alt="X"></a>
+</p>
 
-![接缝前后 6 帧](img/06-seams.jpg)
+<p align="center">
+  <img src="img/07-studio.png" alt="网页开播台：左边开播设置和弹幕，右边是推出去的真画面" width="860">
+</p>
 
-## 目录
+> **⚠️ 先读许可**：本仓库代码是 MIT，但它驱动的 locavatar 引擎和 Vidu S3 权重各有许可。Vidu S3 社区许可**不覆盖美国、英国、欧盟、韩国**，商用要在界面上标注「Vidu S3」，年收入超过 100 万美元要另签授权。详见 [许可与合规](#️-许可与合规)。
 
-| 文件 | 作用 |
+---
+
+## 🤔 为什么做这个
+
+云端的实时数字人 API 按秒计费。以 Vidu 国内站 2026 年 12 月的公开价为例：「实时交互数字人组件版」¥0.03/秒，约合 **¥108/小时**；「实时交互数字人」¥0.09/2 秒，约合 **¥162/小时**。一天播 24 小时，就是两三千块。
+
+Vidu S3 开源了 Avatar Mini 的权重，[locavatar](https://github.com/locraftapp/locavatar) 又把它做成了单卡 C++/CUDA 实现，一张 RTX 5090 出画面就比实时还快。但 locavatar 是「给一段音频，出一段视频」的离线工具，要拿来直播还缺一层：
+
+- 声音是一句一句流式来的，要切成引擎能吃的段，**切在哪里决定了说话卡不卡**；
+- 没人说话时屏幕不能停，要有待机画面，说话和待机之间**不能看出接缝**；
+- 画面要同时**推 RTMP** 给直播平台，还要**回传给网页**实时看；
+- 显卡机多半是租的，常常**开不了对外端口**。
+
+gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开播台。
+
+| 方案 | 每小时成本 | 说明 |
+|---|---:|---|
+| 云端实时数字人 API | ¥108 – 162 | Vidu 国内站公开价，按秒计费 |
+| **单卡自建（本项目）** | **≈ ¥8.4** | AutoDL 按量租一张 RTX PRO 6000 的价格（2026-12）；自有显卡只花电费 |
+
+<sub>价格以各平台官网为准。自建这边还要另付大模型（Realtime 语音）的调用费。</sub>
+
+## ✨ 特点
+
+- **单卡实时**：RTX PRO 6000 上 NVFP4 模式输出 768×1280 达到 **45 fps**，直播只要 24 fps。
+- **显卡机主动连出去**：显卡机不用开端口、不用公网 IP，断线自动重连。很多算力平台开对外端口要额外认证，比如 AutoDL 开自定义服务要实名。
+- **说话不卡**：一句话整句交给引擎；必须在句中切时，只切在 0.5 秒整数倍里最安静的那个点；按「屏上还能放多久」提前开画。实测连说 38 秒只停住 1 帧。
+- **看不出接缝**：没人说话时放待机画面（两段 3 秒安静片段首尾相接，循环播放）；说话和待机之间、段和段之间都做 5 帧交叉淡化。
+- **一份画面，三路输出**：RTMP 推直播平台；分片 MP4 回传网页，用 MediaSource 直接播，比直播画面晚约 1 秒；每秒 4 张 JPEG 预览给不支持 MediaSource 的浏览器兜底。
+- **换场不卡死**：引擎在独立的进程组里跑，停播时连子进程一起结束；收尾的每一步都有超时，开播、停播不会堵住消息接收。
+- **自带开播台**：大模型直接出声音，能接弹幕、谢礼物、点歌、没人说话时自己找话；附带读抖音公屏的浏览器脚本。
+- **合规角标**：画面右下角默认带「AI 生成 · Powered by Vidu S3」。
+
+## 📰 最新动态
+
+- **2026-12-14** 🎉 **首次开源**：显卡机推流程序 `worker.py`、命令行示例 `demo_server.py`、网页开播台 `studio/`。同一天合进两项改进：句中切段防卡顿；换场时引擎卡死的问题。
+
+## 📊 实测
+
+测法和 locavatar 作者测 RTX 5090 时相同：用 `--benchmark`、作者的示例图、音频和提示词，时长 5 秒，取 `warm_generation_fps`。我们用的是 NVFP4 模式（`--cache-backbone-nvfp4 --cache-refiner-nvfp4 --sage-attention all`）。
+
+| 底图 | 放大 | 输出 | RTX PRO 6000（NVFP4） | 作者的 RTX 5090（MXFP8） |
+|---|:---:|---|---:|---:|
+| 384×640 | 2× | 768×1280 | **45.1 fps** | 40.66 fps |
+| 480×800 | 2× | 960×1600 | **31.7 fps** | 26.99 fps |
+| 512×864 | 2× | 1024×1728 | **27.0 fps** | 22.90 fps |
+| 768×1280 | 1× | 768×1280 | 13.6 fps | 11.45 fps |
+
+接进直播以后（RTX PRO 6000，底图 384×576，2× 放大到 768×1152）：
+
+| 指标 | 实测 |
 |---|---|
-| `worker.py` | 跑在显卡机上：连服务器、驱动 locavatar、切段、待机圈和交叉淡化、推 RTMP、回传分片 MP4 和预览 |
-| `studio/` | **网页开播台**：大模型负责说话、接弹幕、谢礼物，显卡出画面，推流到抖音；网页直接看真画面；附带读抖音公屏的脚本（见第 5 节） |
-| `demo_server.py` | 最小命令行示例：用一张图加一段音频开一场，把回传的画面存成 `out/live.mp4`。也是接自己服务端时的协议参考 |
+| 显卡机收到开播到可以说话 | 约 13 秒（加载模型、先画两段待机画面） |
+| 推流 | 24 fps，0 丢帧 |
+| 第一包声音到开口 | 约 2.75 秒（屏上空着、声音按 2 倍实时送进来） |
+| 连说两句（8 秒 + 30 秒） | 声音按 2 倍实时和 1 倍实时送进来，都只停住 1 帧 |
+| 网页看到的画面 | 768×1152、24 fps，比推流晚约 1 秒 |
 
-## 1. 装 locavatar（以 RTX 5090 / PRO 6000 为例，sm_120）
+<p align="center">
+  <img src="img/04-demo-frames.jpg" alt="出画面示例" width="49%">
+  <img src="img/06-seams.jpg" alt="接缝前后 6 帧：看不出切换" width="49%">
+</p>
 
-环境：CUDA 12.8，PyTorch 2.8.0（cu128），gcc 11+。AutoDL 的「PyTorch 2.8.0 / Python 3.12 / CUDA 12.8」基础镜像可以直接用。
+## 🚀 快速开始
 
-![nvidia-smi](img/01-nvidia-smi.png)
+### 0. 准备
+
+| 需要 | 说明 |
+|---|---|
+| 显卡 | Blackwell 架构（sm_120）。RTX 5090（locavatar 作者）和 RTX PRO 6000（我们）实测过，别的卡没测 |
+| 环境 | Linux、CUDA 12.8、PyTorch 2.8.0（cu128）、gcc 11+。AutoDL 上直接选「PyTorch 2.8.0 / Python 3.12 / CUDA 12.8」镜像 |
+| 磁盘 | 模型全量 52 GiB，只下 NVFP4 要用的文件约 31.6 GiB |
+| 时间 | 最费时间的是下模型：国内走 hf-mirror 只有 2–7 MB/s，31.6 GiB 要 1.5–4.5 小时 |
+
+### 1. 编译 locavatar
 
 ```bash
 git clone https://github.com/locraftapp/locavatar.git && cd locavatar
-pip install cmake ninja                      # 系统 cmake 3.22 不够, 要 3.25+
-# 分词器是 Rust 写的, Cargo.lock v4 要 cargo ≥ 1.78 (Ubuntu 22.04 apt 的 1.75 不行)。国内用 rsproxy:
+pip install cmake ninja                      # 系统自带的 cmake 3.22 不够，要 3.25+
+# 分词器是 Rust 写的，Cargo.lock v4 要 cargo ≥ 1.78（Ubuntu 22.04 apt 装的 1.75 不行）。国内用 rsproxy：
 export RUSTUP_DIST_SERVER=https://rsproxy.cn RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup
-curl -sSf https://rsproxy.cn/rustup-init.sh | sh -s -- -y --profile minimal
+curl -sSf https://rsproxy.cn/rustup-init.sh | sh -s -- -y --profile minimal && source ~/.cargo/env
 torch_root=$(python -c 'import torch,pathlib;print(pathlib.Path(torch.__file__).parent)')
 cmake -S . -B build-sm120 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.8/bin/nvcc \
@@ -47,117 +122,244 @@ cmake -S . -B build-sm120 -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-sm120 --target vidu_generate vidu_validate -j $(nproc)
 ```
 
-**注意架构要写 `120a`，不是 `120`。** CUDA 12.8 下用 `120` 编，会在 FP4 打包指令上报错：
+> **架构一定要写 `120a`，不能写 `120`。** CUDA 12.8 下用 `120` 编，FP4 打包指令 `cvt.rn.satfinite.e2m1x2` 会报 `not supported on sm_120`。它是 Blackwell 的架构专属指令，只有 `sm_120a` 这个目标才放行。
 
-![ptxas error](img/02-ptxas-error.png)
+<details>
+<summary>编译报错截图</summary>
 
-`cvt.rn.satfinite.e2m1x2` 是 Blackwell 的架构专属指令，只有 `sm_120a` 目标才放行。
+![ptxas 报错](img/02-ptxas-error.png)
 
-**模型（52 GiB）**：`huggingface-cli download locraftapp/vidu-s3-avatar-mini-int4 --local-dir models/avatar-mini-int4`
+</details>
 
-在国内走 hf-mirror 很慢，只有 2–7 MB/s，有两个办法：
-- **先只下 NVFP4 要用的文件**：NVFP4 模式只读预导出的 `*_nvfp4.safetensors`，可以先排除 `*_int4.safetensors` 和 `*_int8.safetensors` 这两个大文件，约 31.6G。
-- **用 aria2 多连接下**：`aria2c -x 16 -s 16 -j 4`。
-
-## 2. 实测
-
-测法和 locavatar 作者测 5090 时相同：`--benchmark`，用作者的示例图、音频和提示词，时长 5 秒，取 `warm_generation_fps`。我们跑的是 NVFP4 模式（`--cache-backbone-nvfp4 --cache-refiner-nvfp4 --sage-attention all`）。
-
-![build and benchmark](img/03-build-and-bench.png)
-
-| 底图 | 放大 | 输出 | RTX PRO 6000（NVFP4） | 作者 RTX 5090（MXFP8） |
-|---|---|---|---:|---:|
-| 384×640 | 2× | 768×1280 | **45.1 fps** | 40.66 |
-| 480×800 | 2× | 960×1600 | **31.7** | 26.99 |
-| 512×864 | 2× | 1024×1728 | **27.0** | 22.90 |
-| 768×1280 | 1× | 768×1280 | 13.6 | 11.45 |
-
-![demo frames](img/04-demo-frames.jpg)
-
-接进直播之后的数据：
-- 显卡机报到后约 13 秒能开口，这段时间在加载模型、先画两段待机画面。
-- 推流 24 fps、0 丢帧。
-- 屏上空着时，从第一包声音到开口约 2.75 秒（声音按 2 倍实时送进来）。
-
-## 3. 跑起来
+### 2. 下载模型
 
 ```bash
+# 国内先 export HF_ENDPOINT=https://hf-mirror.com
+# NVFP4 模式只读 *_nvfp4.safetensors，可以先排除两种大文件（约省 20 GiB）
+huggingface-cli download locraftapp/vidu-s3-avatar-mini-int4 --local-dir models/avatar-mini-int4 \
+  --exclude "*_int4.safetensors" "*_int8.safetensors"
+```
+
+太慢的话，可以拿到文件列表后用 `aria2c -x 16 -s 16 -j 4` 多连接下。
+
+### 3. 跑通命令行示例
+
+一张形象图加一段音频，开一场直播，把回传的画面存成 `out/live.mp4`。worker 和示例服务端可以在同一台显卡机上跑。
+
+```bash
+git clone https://github.com/AgentsDanceAI/gpu-avatar-live.git && cd gpu-avatar-live
 pip install -r requirements.txt
-apt-get install -y fonts-wqy-microhei            # 中文角标用
+apt-get install -y fonts-wqy-microhei        # 角标里的中文要用
 
-# 终端 1: 示例服务端 (和 worker 同一台机器也行)
-python demo_server.py --secret s3cret --image portrait.png --audio speech.wav \
-  [--rtmp "rtmp://推流地址"] [--prompt "二次元形象要写明画风"]
+# 终端 1：示例服务端
+python demo_server.py --secret s3cret --image portrait.png --audio speech.wav
+# 可选：--rtmp "rtmp://推流地址"  同时推到直播平台
+#       --prompt "2D anime style …"  二次元形象要写明画风，不写就按写实直播出
 
-# 终端 2: worker
+# 终端 2：worker
 AVATAR_SERVER_URL=ws://127.0.0.1:8765 AVATAR_SECRET=s3cret \
-LOCAVATAR_BIN=locavatar/build-sm120/bin/vidu_generate \
-LOCAVATAR_MODELS=locavatar/models/avatar-mini-int4 \
+LOCAVATAR_BIN=../locavatar/build-sm120/bin/vidu_generate \
+LOCAVATAR_MODELS=../locavatar/models/avatar-mini-int4 \
 python worker.py
 ```
 
-跑完以后 `out/live.mp4` 就是 worker 回传的画面：24 帧，带声音。填了 `--rtmp` 的话，同一份画面会同时推到直播平台。
+跑完以后，`out/live.mp4` 就是 worker 回传的画面，24 fps，带声音。
 
-## 4. 接自己的服务端
-
-协议细节看 `worker.py` 开头的注释，要点：
-
-- **报到鉴权**：worker 连上来时带请求头 `X-GPU-Ticket: <到期秒>.<HMAC-SHA256(密钥, 到期秒) 前 32 位>`，5 分钟内有效。
-- **开一场**：服务器发 `{"type":"start","session",...,"image":base64,"size":[384,576],"upscale":2,"rtmp":[...]}`，等 worker 回 `ready`。
-- **说话**：服务器发二进制 24kHz 单声道 16 位 PCM。一句说完发 `{"type":"flush"}`，worker 收到后马上开始画。如果你的 TTS 或大模型是流式出声，在 `response.done` 这类事件上发 flush。
-- **打断**：`{"type":"interrupt"}`。**停**：`{"type":"stop"}`。
-- **回传**：
-  - 二进制帧第一个字节是 `0x02` 时，后面是分片 MP4 的初始化段；`0x01` 是一片，每片都从关键帧开始，0.5 秒一片。网页用 `MediaSource` 播，codecs 写 `avc1.640028,mp4a.40.2`。新打开的网页先给初始化段，再给最近一片，就能接上。
-  - `0xFF` 开头的是预览 JPEG，每秒 4 张。
-
-## 5. 网页开播台（studio/）
-
-![网页开播台](img/07-studio.png)
-
-一个 Python 服务就能把整条直播链路串起来：
-
-```
-浏览器 (开播台网页) ──▶ studio.py ──Realtime WS──▶ 大模型 (直接出声音)
-                          │  ▲
-               PCM / 指令 ─┘  └─ 分片 MP4 / 预览
-                          ▼
-                     worker.py (显卡机) ──RTMP──▶ 抖音推流地址
-抖音直播间网页 + 读公屏脚本 ──POST /api/ingest──▶ studio.py (弹幕 / 礼物进队列)
-```
-
-- **开播**：在网页上传形象图，写名字、人设，选嗓子，填抖音推流地址（不填就只在网页里看），点「开播」。显卡机起引擎大约 13 秒，之后她会先打个招呼。
-- **大模型**：用 OpenAI Realtime 协议的语音模型，直接出 24k 声音，省掉单独的 TTS。默认接阿里百炼的 Qwen-Omni-Realtime；也能接 OpenAI 的 realtime 模型，设 `REALTIME_URL` 和 `REALTIME_OPENAI=1`。
-- **弹幕**：攒 4 秒一起回，一次最多回最近 4 条。礼物马上道谢。「点歌 歌名」会唱 `SONGS_DIR` 里的歌。30 秒没人说话，她会自己找话。
-- **让她照着说**：原样念出你给的一句话。
-- **网页直接看**：右边播的就是推出去的画面，24 帧带声音，大约晚 1 秒。点「只留画面」可以给直播伴侣抓窗口。
-- **读公屏**：开播电脑的 Chrome 装 Tampermonkey，再装 `studio/gongping_reader.user.js`，开播台页面上有安装链接。然后打开自己的抖音直播间网页，在脚本菜单里点「填上报地址」，粘贴开播台给的地址。脚本只读这个页面上已经显示出来的公屏，不调抖音接口，不抓包，也不登录任何账号。
+### 4. 开网页开播台
 
 ```bash
-pip install -r requirements.txt
-# 开播台 (任意一台机器, 显卡机能连到就行)
+# 开播台：任意一台机器都行，只要显卡机连得到
 STUDIO_TOKEN=网页登录口令 AVATAR_SECRET=和显卡机共用的密钥 REALTIME_API_KEY=百炼或 OpenAI 的 Key \
-  [REALTIME_URL=…] [SONGS_DIR=./songs] python studio/studio.py          # 默认 0.0.0.0:8080
-# 显卡机
-AVATAR_SERVER_URL=ws://开播台地址:8080/worker AVATAR_SECRET=同上 \
+python studio/studio.py                       # 默认监听 0.0.0.0:8080
+
+# 显卡机：把 worker 指向开播台
+AVATAR_SERVER_URL=wss://开播台域名/worker AVATAR_SECRET=同上 \
 LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
 ```
 
-开播台对公网开放时，请放在 HTTPS 反向代理后面（Caddy / Nginx），worker 连接时用 `wss://`。
+浏览器打开开播台，输入口令，上传形象图，点「开播」。显卡机大约 13 秒起好引擎，然后她会先跟大家打个招呼。
 
-⚠️ **抖音规范**：虚拟人直播要真人实时驱动，还要标注 AI 生成。开播时在抖音那边打开「内容由 AI 生成」；内置人设里已经写了「被问到就说自己是 AI 虚拟主播」。
+> `STUDIO_TOKEN`、`AVATAR_SECRET`、`REALTIME_API_KEY` 缺任何一个，开播台都会拒绝启动。放到公网时，请挂在 HTTPS 反向代理（Caddy / Nginx）后面，worker 用 `wss://` 连。
 
-## 6. 许可
+遇到问题先看 [常见问题](#-常见问题)。
 
-- **本仓库代码**：MIT。
-- **locavatar 引擎和 Vidu S3 权重**：不在 MIT 范围内，各有各的许可。Vidu S3 社区许可的要点（以原文为准）：
-  - 美国、英国、欧盟、韩国**不在授权范围**；
-  - 商用要在界面上显著标注「**Vidu S3**」；
+## 🎛️ 网页开播台
+
+`studio/` 是一个 Python 单文件服务加两个静态页面，开播用到的环节都在里面：
+
+- **开播**：上传形象图，写名字和人设，选嗓子，填抖音推流地址，不填就只在网页里看，再点「开播」。每场最长 4 小时。
+- **大模型**：用 OpenAI Realtime 协议的语音模型直接出 24 kHz 的声音，不用另外接 TTS。默认接阿里百炼的 Qwen-Omni-Realtime；要接 OpenAI，设 `REALTIME_URL` 和 `REALTIME_OPENAI=1`。
+- **弹幕和礼物**：弹幕攒 4 秒一起回，一次最多回最近 4 条；收到礼物马上道谢；发「点歌 歌名」会唱 `SONGS_DIR` 里同名的歌；30 秒没人说话，她会自己找话聊。
+- **照着说**：你输入一句话，她原样念出来。
+- **网页直接看**：右边播的就是推出去的画面，24 fps，带声音，比推流晚约 1 秒。点「只留画面」，可以让直播伴侣抓这个窗口。
+- **读抖音公屏**：开播用的电脑上，Chrome 装 Tampermonkey 和 `studio/gongping_reader.user.js`（开播台页面上有安装链接）。打开自己的抖音直播间网页，在脚本菜单里点「填上报地址」，粘贴开播台给的地址就行。脚本只读页面上已经显示出来的公屏，不调抖音接口，不抓包，也不登录任何账号。
+
+> **抖音规范**：虚拟人直播需要真人实时驱动，还要标注 AI 生成。开播时请在抖音那边打开「内容由 AI 生成」。内置人设里已经写了「被问到就说自己是 AI 虚拟主播」。
+
+## ⚙️ 配置
+
+### worker.py（显卡机）
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `AVATAR_SERVER_URL` | 必填 | 服务器的 WebSocket 地址，比如 `wss://你的域名/worker` |
+| `AVATAR_SECRET` | 必填 | 报到密钥，和服务器那边一样 |
+| `LOCAVATAR_BIN` | `locavatar/build-sm120/bin/vidu_generate` | 编好的引擎 |
+| `LOCAVATAR_MODELS` | `models/avatar-mini-int4` | 模型目录 |
+| `GPU_WORK` | 系统临时目录 | 工作目录，每场在下面单独建一个子目录 |
+
+### studio/studio.py（开播台）
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `STUDIO_TOKEN` | 必填 | 网页登录口令 |
+| `AVATAR_SECRET` | 必填 | 和显卡机共用的报到密钥 |
+| `REALTIME_API_KEY` | 必填 | 百炼或 OpenAI 的 Key |
+| `REALTIME_URL` | 百炼 `qwen3.8-omni-flash-realtime` | 任何 OpenAI Realtime 协议的地址 |
+| `REALTIME_OPENAI` | 空 | 设成 `1` 时带上 OpenAI 要的 `OpenAI-Beta` 请求头 |
+| `SONGS_DIR` | 空 | 点歌用的歌（wav / mp3 / m4a / flac / ogg），文件名就是歌名 |
+| `HOST` / `PORT` | `0.0.0.0` / `8080` | 监听地址 |
+
+### demo_server.py（命令行示例）
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--secret` | 必填 | 和 worker 的 `AVATAR_SECRET` 一样 |
+| `--image` | 必填 | 形象图，竖图，最好 2:3 |
+| `--audio` | 必填 | 她要说的话，任意格式，会转成 24 kHz 单声道 |
+| `--rtmp` | 空 | 推流地址 |
+| `--size W H` | `384 576` | 引擎底图宽高，要是 32 的倍数 |
+| `--upscale` | `2` | 1 或 2 |
+| `--prompt` | 空 | 外观描述。二次元形象要写明画风，留空就按引擎默认的写实直播风格出 |
+| `--listen` / `--out` | `0.0.0.0:8765` / `out` | 监听地址 / 输出目录 |
+
+## 🏗️ 架构
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-zh-dark.svg">
+  <img alt="架构：开播台网页和抖音直播间网页连到 studio.py；studio.py 和大模型交换文字和语音，把 PCM 发给显卡机 worker.py；worker.py 驱动 vidu_generate，推 RTMP 到直播平台，并把分片 MP4 回传" src="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-zh-light.svg">
+</picture>
+
+- **worker.py** 只认一套很小的协议（见下）：收形象图和 PCM，回分片 MP4、预览和状态。它不关心声音是谁生成的。
+- **studio.py** 是这套协议的一种用法：大模型负责说什么，它负责把声音喂给显卡机、把画面转给网页。接自己的服务端时，照 `demo_server.py`（约 130 行）写一份就行。
+- **大模型的 Key 只放在开播台**。显卡机上只有一个报到密钥，租来的机器上不放任何别的 Key。
+
+## 📡 协议
+
+WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket: <到期秒>.<HMAC-SHA256(密钥, 到期秒) 的前 32 位>`，5 分钟内有效。文字帧都是 JSON。
+
+**服务器 → worker**
+
+| 消息 | 说明 |
+|---|---|
+| `{"type":"start","session","image","size":[w,h],"upscale","rtmp":[…],"prompt","overlay","max_s"}` | 开一场。`image` 是 base64 的 JPG / PNG |
+| 二进制帧 | 24 kHz 单声道 16 位 PCM，是数字人要说的话 |
+| `{"type":"flush"}` | 一句说完了，把攒着的声音马上拿去画。流式 TTS 或大模型在 `response.done` 这类事件上发 |
+| `{"type":"interrupt"}` | 打断，没播的全部丢掉 |
+| `{"type":"stop","session"}` | 停播 |
+
+**worker → 服务器**
+
+| 消息 | 说明 |
+|---|---|
+| `{"type":"hello","name","v":1}` | 连上就报到，`name` 是显卡名 |
+| `{"type":"ready","session","width","height","pushing"}` | 引擎起好、待机画面备好，可以说话了 |
+| `{"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped","holds"}` | 每 2 秒一次。`holds` 是累计停帧数，也就是「卡」了几帧 |
+| `{"type":"ended","session","why"}` | 这一场结束（停播 / 出错 / 到时长上限） |
+| 二进制帧 `0x02` + 数据 | 分片 MP4 的初始化段（H.264 High@4.0 + AAC） |
+| 二进制帧 `0x01` + 数据 | 一个分片，0.5 秒一片，每片从关键帧开始 |
+| 二进制帧 `0xFF` + 数据 | 预览 JPEG，每秒 4 张 |
+
+网页用 `MediaSource` 播放，codecs 写 `avc1.640028,mp4a.40.2`。新打开的网页先收初始化段，再收最近一片，就能接上直播。
+
+## 🔬 设计要点
+
+<details>
+<summary><b>声音怎么切，说话才不卡</b></summary>
+
+引擎一次吃一个 1–12 秒的音频文件（0.5 秒一档），整段先过主干，再一窗一窗出画面，所以不能边收边画。
+
+- 收到 `flush`，或者 1.2 秒没有新声音，就算这句说完了，整句交给引擎，只在这一段末尾补静音。
+- 必须在句子中间切的时候（攒到 8 秒、屏上快播空了、空着等了 2.5 秒），只切在 0.5 秒整数倍里最安静的点，不补静音。补了静音，听起来就是话说到一半停一下。
+- 屏上还能放多久 = 已经排上的 + 正在画的 − 还要画多久。不够下一段出第一窗的，就先把攒到的拿去画，不让画面停住干等。
+
+</details>
+
+<details>
+<summary><b>待机画面和接缝</b></summary>
+
+开播时用两个种子各生成一段 3 秒的安静片段，首尾交叉淡化接成一圈循环。说话片段和待机之间、段和段之间都做 5 帧交叉淡化，时间线按 24 fps 推进，网页和推流拿到的是同一份帧。
+
+</details>
+
+<details>
+<summary><b>为什么让显卡机主动连出去</b></summary>
+
+租来的显卡机多半在 NAT 后面，开对外端口要么要钱，要么要实名。反过来让显卡机主动连服务器，一个端口都不用开；机器重启后脚本自己重连。服务器那边用 HMAC 票校验，票 5 分钟过期，不怕被重放。
+
+</details>
+
+<details>
+<summary><b>换场为什么不会卡死</b></summary>
+
+引擎跑在独立的进程组里，停播时整组结束，最多等 5 秒。收尾的每一步都有超时；每条消息最多发 10 秒，发不出去就主动断开重连。开播和停播放在独立任务里执行，不会堵住接收；切换形象时先停旧场，再开新场。每场用单独的工作目录。
+
+</details>
+
+## ❓ 常见问题
+
+- **编译报 `cvt.rn.satfinite.e2m1x2 not supported on sm_120`**：`CMAKE_CUDA_ARCHITECTURES` 写 `120a`，不能写 `120`。
+- **编译报 `lock file version 4 requires -Znext-lockfile-bump`**：cargo 太旧，用上面的 rustup 装新版，然后 `source ~/.cargo/env`。
+- **worker 连不上，服务器返回 403**：先查两边的 `AVATAR_SECRET` 是否一致；再查两台机器的时间，相差超过 5 分钟票就会失效，装上 `chrony` 或 `ntpdate` 对一下时。
+- **角标里的中文显示成方块**：装中文字体，`apt-get install -y fonts-wqy-microhei`。
+- **网页只有一秒几张的截图，没有视频**：浏览器不支持 MediaSource，比如较老的 iOS Safari，会自动退回预览图。换桌面版 Chrome / Edge 看。
+- **二次元形象出来变成真人**：引擎默认按写实直播风格出，要在 `--prompt`（开播台里是「外观描述」）写明画风，比如 `2D cel-shaded anime style`。
+- **推流失败**：`stat` 里的 `rtmp_errors` 会一直涨。多半是推流地址填错或已经失效，回直播平台重新复制一份。
+
+## 🛡️ 安全须知
+
+- 开播台缺 `STUDIO_TOKEN` 或 `AVATAR_SECRET` 会拒绝启动；口令和密钥都用足够长的随机字符串，别提交进仓库。
+- 开播台放公网时挂在 HTTPS 反向代理后面，worker 用 `wss://` 连。
+- 推流地址等于直播间的钥匙，别截图外发，日志里也别打出来。
+- 显卡机上只放 `AVATAR_SECRET`，大模型的 Key 只放在开播台。
+- 读公屏脚本只读页面上已经显示出来的内容，不调抖音接口，也不碰账号。
+
+## ⚖️ 许可与合规
+
+- **本仓库代码**：[MIT](LICENSE)。
+- **locavatar 引擎和 Vidu S3 权重**：不在 MIT 范围内，各有各的许可。Vidu S3 社区许可的要点如下，以原文为准：
+  - 美国、英国、欧盟、韩国**不在授权范围内**；
+  - 商用要在界面上显著标注「**Vidu S3**」，本项目推出去的画面默认带「AI 生成 · Powered by Vidu S3」角标；
   - 年收入超过 100 万美元，要先找授权方另签。
+- **直播平台规范**：虚拟人直播请按平台要求标注 AI 生成，并保证有真人实时驱动。
 
 本项目和 Vidu / 生数科技没有关联，也没有得到他们的背书。
 
-## 交流
+## 💬 交流
 
-有问题或改进建议，欢迎提 Issue 或在 Discussions 里讨论。
+- 用得不顺、发现 bug：提 [Issue](https://github.com/AgentsDanceAI/gpu-avatar-live/issues)
+- 玩法、部署经验、想法：到 [Discussions](https://github.com/AgentsDanceAI/gpu-avatar-live/discussions) 聊
+- 交流 / 合作：微信 ldg859（加好友请注明 GitHub）
+- 关注更新：X [@AgentsDanceAI](https://x.com/AgentsDanceAI)
 
-交流 / 合作：ldg859（加好友请注明 GitHub 或 CSDN）
+## 🤝 参与贡献
+
+欢迎 Issue 和 PR。改协议时请同时改 `worker.py`、`demo_server.py`、`studio/studio.py` 三处；涉及出画面或切段的改动，请在 PR 里附上实测数据，包括显卡、帧率和 `stat` 里的 `holds`（停帧数）。
+
+## 🙏 致谢
+
+- [locavatar](https://github.com/locraftapp/locavatar)：Vidu S3 Avatar Mini 的单卡 C++/CUDA 实现，本项目的引擎。
+- Vidu S3 Avatar Mini：开源的数字人模型权重。
+- [PyAV](https://github.com/PyAV-Org/PyAV)、[aiohttp](https://github.com/aio-libs/aiohttp)、[websockets](https://github.com/python-websockets/websockets)。
+
+## ⭐ Star History
+
+<a href="https://star-history.com/#AgentsDanceAI/gpu-avatar-live&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=AgentsDanceAI/gpu-avatar-live&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=AgentsDanceAI/gpu-avatar-live&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=AgentsDanceAI/gpu-avatar-live&type=Date" width="600" />
+  </picture>
+</a>
+
+觉得有用的话，点个 ⭐ Star 支持一下。

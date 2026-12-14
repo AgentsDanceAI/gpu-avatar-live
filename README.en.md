@@ -1,0 +1,363 @@
+<h1 align="center">gpu-avatar-live</h1>
+
+<p align="center">
+  <b>Run a 24/7 real-time digital-human live stream on a single GPU</b><br>
+  Turns <a href="https://github.com/locraftapp/locavatar">locavatar</a> (a single-GPU C++/CUDA implementation of Vidu S3 Avatar Mini) into a live-streaming service: an LLM talks, answers chat and thanks gifts; the GPU renders the avatar in real time, pushes RTMP to your live platform, and streams the same picture back to a web page.
+</p>
+
+<p align="center">
+  <a href="README.md">简体中文</a> · <b>English</b>
+</p>
+
+<p align="center">
+  <a href="#-quick-start"><img src="https://img.shields.io/badge/Quick_start-run_it-06B6D4?style=for-the-badge" alt="Quick start"></a>
+  <a href="#-why"><img src="https://img.shields.io/badge/Read-why-F59E0B?style=for-the-badge" alt="Why"></a>
+  <a href="#-benchmarks"><img src="https://img.shields.io/badge/Benchmark-45_fps-8B5CF6?style=for-the-badge" alt="45 fps"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT"></a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/CUDA-12.8_·_sm__120a-76B900?logo=nvidia&logoColor=white" alt="CUDA 12.8 · sm_120a">
+  <img src="https://img.shields.io/badge/GPU-RTX_5090_·_PRO_6000-76B900?logo=nvidia&logoColor=white" alt="RTX 5090 · RTX PRO 6000">
+  <img src="https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/Output-RTMP_·_fMP4_·_WebSocket-111111" alt="RTMP · fMP4 · WebSocket">
+  <a href="https://github.com/AgentsDanceAI/gpu-avatar-live/discussions"><img src="https://img.shields.io/github/discussions/AgentsDanceAI/gpu-avatar-live?logo=github&label=Discussions&color=24292F" alt="Discussions"></a>
+  <a href="https://x.com/AgentsDanceAI"><img src="https://img.shields.io/badge/X-@AgentsDanceAI-000000?logo=x&logoColor=white" alt="X"></a>
+</p>
+
+<p align="center">
+  <img src="img/07-studio.png" alt="Web studio: settings and chat on the left, the live picture being pushed on the right" width="860">
+</p>
+
+> **⚠️ Read the licenses first.** The code in this repo is MIT, but the locavatar engine and the Vidu S3 weights it drives have their own licenses. The Vidu S3 Community License **does not cover the United States, the United Kingdom, the European Union or South Korea**; commercial use must show "Vidu S3" in the UI; organisations with more than US$1M in annual revenue need a separate agreement. See [Licenses & compliance](#️-licenses--compliance).
+
+---
+
+## 🤔 Why
+
+Cloud real-time digital-human APIs bill by the second. Vidu's China site (public prices, December 2026) charges ¥0.03/s for its real-time avatar component (about **¥108/hour**) and ¥0.09 per 2 s for its full real-time avatar (about **¥162/hour**). Streaming around the clock costs a few thousand yuan a day.
+
+Vidu S3 open-sourced the Avatar Mini weights, and [locavatar](https://github.com/locraftapp/locavatar) turned them into a single-GPU C++/CUDA engine that renders faster than real time on one RTX 5090. But locavatar is an offline tool: audio clip in, video clip out. Going live needs another layer:
+
+- Speech arrives as a stream and has to be cut into clips the engine accepts. **Where you cut decides whether the avatar stutters.**
+- The picture can never stop: there has to be an idle loop, and the switch between talking and idle **must not show a seam**.
+- The picture has to be **pushed over RTMP** to the platform and **streamed back to a web page** at the same time.
+- GPU boxes are usually rented and often **cannot open inbound ports**.
+
+gpu-avatar-live is that layer, plus a web studio you can go live from.
+
+| Option | Cost per hour | Notes |
+|---|---:|---|
+| Cloud real-time avatar API | ¥108 – 162 | Vidu China-site public prices, billed per second |
+| **Self-hosted single GPU (this repo)** | **≈ ¥8.4** | Pay-as-you-go RTX PRO 6000 on AutoDL (Dec 2026); only electricity on your own card |
+
+<sub>Check each provider for current prices. Self-hosting also pays for the LLM (realtime voice) separately.</sub>
+
+## ✨ Highlights
+
+- **One GPU, real time.** 768×1280 at **45 fps** on an RTX PRO 6000 in NVFP4 mode; a live stream needs 24.
+- **The GPU box dials out.** No inbound port and no public IP needed, and it reconnects on its own. Many GPU clouds put extra checks on inbound ports (AutoDL, for example, requires real-name verification for custom services).
+- **No stutter.** Whole sentences go to the engine in one piece. When a cut inside a sentence is unavoidable, it lands on the quietest point among 0.5 s boundaries, and rendering starts early based on how much picture is still queued. In testing, 38 s of continuous speech held a single frame once.
+- **No seams.** While nobody talks, an idle loop plays (two quiet 3 s clips joined end to end). Talking ↔ idle and clip ↔ clip transitions use a 5-frame crossfade.
+- **One picture, three outputs.** RTMP to the platform; fragmented MP4 back to the web page, played with MediaSource about 1 s behind the stream; 4 JPEG previews per second as a fallback for browsers without MediaSource.
+- **Switching sessions never hangs.** The engine runs in its own process group and is stopped as a group; every teardown step has a timeout, and start/stop never block message handling.
+- **Web studio included.** The LLM speaks directly, answers chat, thanks gifts, sings requested songs and makes small talk when the room is quiet; a userscript reads Douyin's live chat.
+- **Compliance badge.** The pushed picture carries "AI 生成 · Powered by Vidu S3" in the bottom-right corner by default.
+
+## 📰 News
+
+- **2026-12-14** 🎉 **First open-source release**: GPU-side worker `worker.py`, CLI demo `demo_server.py`, web studio `studio/`. The same day brought two fixes: no stutter when cutting inside a sentence, and no hang when switching sessions.
+
+## 📊 Benchmarks
+
+Measured the same way the locavatar author measured the RTX 5090: `--benchmark`, the author's sample image, audio and prompt, 5 s clips, reporting `warm_generation_fps`. We ran NVFP4 mode (`--cache-backbone-nvfp4 --cache-refiner-nvfp4 --sage-attention all`).
+
+| Base | Upscale | Output | RTX PRO 6000 (NVFP4) | Author's RTX 5090 (MXFP8) |
+|---|:---:|---|---:|---:|
+| 384×640 | 2× | 768×1280 | **45.1 fps** | 40.66 fps |
+| 480×800 | 2× | 960×1600 | **31.7 fps** | 26.99 fps |
+| 512×864 | 2× | 1024×1728 | **27.0 fps** | 22.90 fps |
+| 768×1280 | 1× | 768×1280 | 13.6 fps | 11.45 fps |
+
+In a live session (RTX PRO 6000, base 384×576 upscaled 2× to 768×1152):
+
+| Metric | Measured |
+|---|---|
+| From "start" to ready to talk | about 13 s (loading the model, rendering two idle clips) |
+| RTMP push | 24 fps, 0 dropped frames |
+| First audio packet to first lip movement | about 2.75 s (empty screen, audio arriving at 2× real time) |
+| Two sentences back to back (8 s + 30 s) | 1 held frame, with audio at 2× and at 1× real time |
+| Web view | 768×1152, 24 fps, about 1 s behind the stream |
+
+<p align="center">
+  <img src="img/04-demo-frames.jpg" alt="Sample frames" width="49%">
+  <img src="img/06-seams.jpg" alt="Six frames around a seam: no visible switch" width="49%">
+</p>
+
+## 🚀 Quick start
+
+### 0. Requirements
+
+| What | Notes |
+|---|---|
+| GPU | Blackwell (sm_120). Tested on RTX 5090 (by the locavatar author) and RTX PRO 6000 (by us); other cards untested |
+| Software | Linux, CUDA 12.8, PyTorch 2.8.0 (cu128), gcc 11+. On AutoDL, pick the "PyTorch 2.8.0 / Python 3.12 / CUDA 12.8" image |
+| Disk | 52 GiB for all weights, about 31.6 GiB for just the NVFP4 files |
+| Time | Downloading weights dominates. From mainland China, hf-mirror gives 2–7 MB/s, i.e. 1.5–4.5 hours for 31.6 GiB |
+
+### 1. Build locavatar
+
+```bash
+git clone https://github.com/locraftapp/locavatar.git && cd locavatar
+pip install cmake ninja                      # needs cmake 3.25+; Ubuntu 22.04 ships 3.22
+# The tokenizer is Rust; Cargo.lock v4 needs cargo >= 1.78 (Ubuntu 22.04 apt has 1.75)
+curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal && source ~/.cargo/env
+torch_root=$(python -c 'import torch,pathlib;print(pathlib.Path(torch.__file__).parent)')
+cmake -S . -B build-sm120 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.8/bin/nvcc \
+  -DCMAKE_CUDA_ARCHITECTURES=120a \
+  -DLOCAVATAR_BUILD_VIDU_S3=ON -DLOCAVATAR_BUILD_H3=OFF \
+  -DLOCAVATAR_LIBTORCH_ROOT=$torch_root -DLOCAVATAR_CUDNN_ROOT=$torch_root/../nvidia/cudnn
+cmake --build build-sm120 --target vidu_generate vidu_validate -j $(nproc)
+```
+
+> **Use `120a`, not `120`.** With `120` under CUDA 12.8, the FP4 pack instruction `cvt.rn.satfinite.e2m1x2` fails with `not supported on sm_120`. It is an architecture-specific Blackwell instruction that only the `sm_120a` target allows.
+
+<details>
+<summary>Screenshot of the build error</summary>
+
+![ptxas error](img/02-ptxas-error.png)
+
+</details>
+
+### 2. Download the weights
+
+```bash
+# NVFP4 mode only reads *_nvfp4.safetensors, so the two big variants can be skipped (~20 GiB saved)
+huggingface-cli download locraftapp/vidu-s3-avatar-mini-int4 --local-dir models/avatar-mini-int4 \
+  --exclude "*_int4.safetensors" "*_int8.safetensors"
+```
+
+If it is slow, take the file list and download with `aria2c -x 16 -s 16 -j 4`.
+
+### 3. Run the CLI demo
+
+One portrait plus one audio file starts a session; the picture streamed back is saved as `out/live.mp4`. The worker and the demo server can run on the same GPU box.
+
+```bash
+git clone https://github.com/AgentsDanceAI/gpu-avatar-live.git && cd gpu-avatar-live
+pip install -r requirements.txt
+apt-get install -y fonts-wqy-microhei        # CJK font for the on-screen badge
+
+# Terminal 1: demo server
+python demo_server.py --secret s3cret --image portrait.png --audio speech.wav
+# optional: --rtmp "rtmp://ingest-url"    also push to a live platform
+#           --prompt "2D anime style …"   describe the art style for anime avatars (default: photoreal streamer)
+
+# Terminal 2: worker
+AVATAR_SERVER_URL=ws://127.0.0.1:8765 AVATAR_SECRET=s3cret \
+LOCAVATAR_BIN=../locavatar/build-sm120/bin/vidu_generate \
+LOCAVATAR_MODELS=../locavatar/models/avatar-mini-int4 \
+python worker.py
+```
+
+When it finishes, `out/live.mp4` is what the worker streamed back: 24 fps with audio.
+
+### 4. Start the web studio
+
+```bash
+# Studio: any machine the GPU box can reach
+STUDIO_TOKEN=web-login-password AVATAR_SECRET=shared-secret REALTIME_API_KEY=dashscope-or-openai-key \
+python studio/studio.py                       # listens on 0.0.0.0:8080 by default
+
+# GPU box: point the worker at the studio
+AVATAR_SERVER_URL=wss://studio.example.com/worker AVATAR_SECRET=same-as-above \
+LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
+```
+
+Open the studio, log in, upload a portrait and press "开播" (Go live). The GPU box needs about 13 s to start the engine, then the avatar greets the room.
+
+> The studio refuses to start if `STUDIO_TOKEN`, `AVATAR_SECRET` or `REALTIME_API_KEY` is missing. On the public internet, put it behind an HTTPS reverse proxy (Caddy / Nginx) and have the worker connect with `wss://`.
+
+Stuck? See the [FAQ](#-faq).
+
+## 🎛️ Web studio
+
+`studio/` is a single-file Python server plus two static pages. It covers everything a stream needs:
+
+- **Go live**: upload a portrait, set a name and persona, pick a voice, optionally paste the platform's RTMP URL (leave it empty to watch only in the browser), and start. Each session runs at most 4 hours.
+- **LLM**: any OpenAI Realtime-protocol voice model, producing 24 kHz speech directly, so no separate TTS is needed. Defaults to Alibaba DashScope Qwen-Omni-Realtime; for OpenAI set `REALTIME_URL` and `REALTIME_OPENAI=1`.
+- **Chat and gifts**: chat is batched every 4 s, and the avatar answers up to the 4 latest messages; gifts are thanked immediately; "点歌 <title>" plays the matching song from `SONGS_DIR`; after 30 s of silence the avatar starts small talk.
+- **Say this**: type a line and the avatar reads it out verbatim.
+- **Live view**: the right-hand player shows exactly what is being pushed, 24 fps with audio, about 1 s behind. "只留画面" (clean view) hides everything else so streaming software can capture the window.
+- **Douyin chat reader**: on the streaming computer, install Tampermonkey in Chrome and then `studio/gongping_reader.user.js` (the studio page links to it). Open your Douyin live-room page, choose "填上报地址" (set ingest URL) in the script menu and paste the URL the studio shows. The script only reads chat already rendered on the page: no Douyin API calls, no traffic capture, no login.
+
+> **Douyin rules**: virtual-human streams must be driven by a real person in real time and labelled as AI-generated. Turn on "内容由 AI 生成" (AI-generated content) on Douyin when you go live. The built-in persona already tells viewers it is an AI streamer when asked.
+
+## ⚙️ Configuration
+
+### worker.py (GPU box)
+
+| Env var | Default | Description |
+|---|---|---|
+| `AVATAR_SERVER_URL` | required | Server WebSocket URL, e.g. `wss://your.domain/worker` |
+| `AVATAR_SECRET` | required | Shared secret, same as on the server |
+| `LOCAVATAR_BIN` | `locavatar/build-sm120/bin/vidu_generate` | The engine binary |
+| `LOCAVATAR_MODELS` | `models/avatar-mini-int4` | Weights directory |
+| `GPU_WORK` | system temp dir | Work directory; each session gets its own subdirectory |
+
+### studio/studio.py (web studio)
+
+| Env var | Default | Description |
+|---|---|---|
+| `STUDIO_TOKEN` | required | Web login password |
+| `AVATAR_SECRET` | required | Secret shared with the GPU box |
+| `REALTIME_API_KEY` | required | DashScope or OpenAI key |
+| `REALTIME_URL` | DashScope `qwen3.8-omni-flash-realtime` | Any OpenAI Realtime-protocol endpoint |
+| `REALTIME_OPENAI` | empty | Set to `1` to send the `OpenAI-Beta` header OpenAI requires |
+| `SONGS_DIR` | empty | Songs for requests (wav / mp3 / m4a / flac / ogg); the file name is the song title |
+| `HOST` / `PORT` | `0.0.0.0` / `8080` | Listen address |
+
+### demo_server.py (CLI demo)
+
+| Flag | Default | Description |
+|---|---|---|
+| `--secret` | required | Same as the worker's `AVATAR_SECRET` |
+| `--image` | required | Portrait, vertical, ideally 2:3 |
+| `--audio` | required | What the avatar says; any format, converted to 24 kHz mono |
+| `--rtmp` | empty | RTMP push URL |
+| `--size W H` | `384 576` | Engine base resolution, multiples of 32 |
+| `--upscale` | `2` | 1 or 2 |
+| `--prompt` | empty | Appearance description. Anime avatars need the art style spelled out; empty means the engine's default photoreal streamer look |
+| `--listen` / `--out` | `0.0.0.0:8765` / `out` | Listen address / output directory |
+
+## 🏗️ Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-en-dark.svg">
+  <img alt="Architecture: the studio page and the Douyin live-room page talk to studio.py; studio.py exchanges text and speech with the LLM and sends PCM to worker.py on the GPU box; worker.py drives vidu_generate, pushes RTMP to the platform and streams fragmented MP4 back" src="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-en-light.svg">
+</picture>
+
+- **worker.py** speaks one small protocol (below): it takes a portrait and PCM, and returns fragmented MP4, previews and stats. It does not care who produced the speech.
+- **studio.py** is one way to use that protocol: the LLM decides what to say; the studio feeds the audio to the GPU box and relays the picture to the browser. To plug in your own backend, follow `demo_server.py` (about 130 lines).
+- **LLM keys stay on the studio.** The GPU box only holds the shared secret, so no other key ever lands on a rented machine.
+
+## 📡 Protocol
+
+The worker opens the WebSocket to the server. It authenticates with the header `X-GPU-Ticket: <expiry-seconds>.<first 32 hex chars of HMAC-SHA256(secret, expiry-seconds)>`, valid for 5 minutes. Text frames are JSON.
+
+**Server → worker**
+
+| Message | Description |
+|---|---|
+| `{"type":"start","session","image","size":[w,h],"upscale","rtmp":[…],"prompt","overlay","max_s"}` | Start a session. `image` is a base64 JPG / PNG |
+| binary frame | 24 kHz mono 16-bit PCM: what the avatar says |
+| `{"type":"flush"}` | End of sentence: render the buffered audio now. With streaming TTS or LLMs, send it on events like `response.done` |
+| `{"type":"interrupt"}` | Interrupt and drop everything not yet played |
+| `{"type":"stop","session"}` | Stop the session |
+
+**Worker → server**
+
+| Message | Description |
+|---|---|
+| `{"type":"hello","name","v":1}` | Sent on connect; `name` is the GPU name |
+| `{"type":"ready","session","width","height","pushing"}` | Engine and idle loop ready; start talking |
+| `{"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped","holds"}` | Every 2 s. `holds` is the cumulative number of held frames, i.e. stutter |
+| `{"type":"ended","session","why"}` | Session over (stopped / error / time limit) |
+| binary `0x02` + data | Fragmented-MP4 init segment (H.264 High@4.0 + AAC) |
+| binary `0x01` + data | One fragment, 0.5 s each, always starting on a keyframe |
+| binary `0xFF` + data | Preview JPEG, 4 per second |
+
+Browsers play it with `MediaSource` using codecs `avc1.640028,mp4a.40.2`. A newly opened page receives the init segment and then the latest fragment, and joins the live stream from there.
+
+## 🔬 Design notes
+
+<details>
+<summary><b>How speech is cut so the avatar does not stutter</b></summary>
+
+The engine takes one 1–12 s audio file at a time (0.5 s steps); it runs the backbone over the whole clip before producing frames window by window, so it cannot render while audio is still arriving.
+
+- On `flush`, or after 1.2 s without new audio, the sentence is complete: it goes to the engine in one piece, with silence padded only at its end.
+- When a cut inside a sentence is unavoidable (8 s buffered, the screen about to run dry, or 2.5 s of waiting on an empty screen), it lands on the quietest point among 0.5 s boundaries, with no padding. Padding there would sound like a pause mid-sentence.
+- Remaining runway = queued + rendering − time still needed to render. If that is not enough for the next clip's first window, whatever is buffered gets rendered now so the picture never freezes.
+
+</details>
+
+<details>
+<summary><b>Idle loop and seams</b></summary>
+
+At session start, two seeds each render a quiet 3 s clip; their ends are crossfaded into one loop. Talking ↔ idle and clip ↔ clip transitions use a 5-frame crossfade. A single 24 fps timeline feeds both the RTMP push and the web stream, so both get identical frames.
+
+</details>
+
+<details>
+<summary><b>Why the GPU box dials out</b></summary>
+
+Rented GPU boxes usually sit behind NAT, and opening inbound ports costs money or needs identity verification. Having the GPU box connect to the server needs no inbound port at all, and the worker reconnects after a reboot. The server checks an HMAC ticket that expires in 5 minutes, so replaying a captured ticket does not work for long.
+
+</details>
+
+<details>
+<summary><b>Why switching sessions never hangs</b></summary>
+
+The engine runs in its own process group and is stopped as a group, waiting at most 5 s. Every teardown step has a timeout; each outgoing message gets at most 10 s before the worker drops the connection and reconnects. Start and stop run as separate tasks so they never block receiving; switching avatars stops the old session before starting the new one. Each session uses its own work directory.
+
+</details>
+
+## ❓ FAQ
+
+- **Build fails with `cvt.rn.satfinite.e2m1x2 not supported on sm_120`**: set `CMAKE_CUDA_ARCHITECTURES` to `120a`, not `120`.
+- **Build fails with `lock file version 4 requires -Znext-lockfile-bump`**: cargo is too old. Install a newer one with rustup as above, then `source ~/.cargo/env`.
+- **The worker cannot connect and the server returns 403**: check that `AVATAR_SECRET` matches on both sides, then check the clocks. Tickets fail when the two machines are more than 5 minutes apart; sync with `chrony` or `ntpdate`.
+- **CJK text in the badge shows as boxes**: install a CJK font, `apt-get install -y fonts-wqy-microhei`.
+- **The web page shows a few stills per second instead of video**: the browser lacks MediaSource (e.g. older iOS Safari) and fell back to previews. Use desktop Chrome or Edge.
+- **An anime avatar comes out photoreal**: the engine defaults to a photoreal streamer look. Describe the art style in `--prompt` (the studio's appearance field), e.g. `2D cel-shaded anime style`.
+- **RTMP push fails**: `rtmp_errors` in `stat` keeps climbing. The push URL is usually wrong or expired; copy a fresh one from the platform.
+
+## 🛡️ Security
+
+- The studio refuses to start without `STUDIO_TOKEN` or `AVATAR_SECRET`. Use long random values and keep them out of git.
+- On the public internet, put the studio behind an HTTPS reverse proxy and have the worker use `wss://`.
+- An RTMP push URL is the key to your live room: do not share screenshots of it or log it.
+- Only `AVATAR_SECRET` lives on the GPU box; LLM keys stay on the studio.
+- The chat-reader userscript only reads what the page already shows. It makes no Douyin API calls and never touches the account.
+
+## ⚖️ Licenses & compliance
+
+- **Code in this repo**: [MIT](LICENSE).
+- **locavatar engine and Vidu S3 weights**: not covered by MIT; each has its own license. Key points of the Vidu S3 Community License (the original text prevails):
+  - the United States, the United Kingdom, the European Union and South Korea are **excluded**;
+  - commercial use must prominently display "**Vidu S3**" in the UI; this project's pushed picture carries "AI 生成 · Powered by Vidu S3" by default;
+  - organisations with more than US$1M in annual revenue must obtain a separate license first.
+- **Platform rules**: label virtual-human streams as AI-generated and keep a real person driving them in real time, as your platform requires.
+
+This project is not affiliated with or endorsed by Vidu or ShengShu Technology.
+
+## 💬 Community
+
+- Bugs and problems: open an [Issue](https://github.com/AgentsDanceAI/gpu-avatar-live/issues)
+- Ideas, setups and show-and-tell: [Discussions](https://github.com/AgentsDanceAI/gpu-avatar-live/discussions)
+- Contact / collaboration: WeChat ldg859 (please mention GitHub)
+- Updates: X [@AgentsDanceAI](https://x.com/AgentsDanceAI)
+
+## 🤝 Contributing
+
+Issues and PRs are welcome. Protocol changes must update `worker.py`, `demo_server.py` and `studio/studio.py` together. For changes to rendering or segmentation, include measurements in the PR: the GPU, fps, and `holds` from `stat`.
+
+## 🙏 Acknowledgements
+
+- [locavatar](https://github.com/locraftapp/locavatar): the single-GPU C++/CUDA implementation of Vidu S3 Avatar Mini that powers this project.
+- Vidu S3 Avatar Mini: the open digital-human weights.
+- [PyAV](https://github.com/PyAV-Org/PyAV), [aiohttp](https://github.com/aio-libs/aiohttp), [websockets](https://github.com/python-websockets/websockets).
+
+## ⭐ Star History
+
+<a href="https://star-history.com/#AgentsDanceAI/gpu-avatar-live&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=AgentsDanceAI/gpu-avatar-live&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=AgentsDanceAI/gpu-avatar-live&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=AgentsDanceAI/gpu-avatar-live&type=Date" width="600" />
+  </picture>
+</a>
+
+If this project helps you, a ⭐ Star is appreciated.

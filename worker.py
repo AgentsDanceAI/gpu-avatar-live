@@ -18,7 +18,7 @@
 协议 (文字帧都是 JSON):
   本机 → 服务器   {"type":"hello","name":显卡名,"v":1}                 连上就报到
                   {"type":"ready","session","width","height","pushing"} 引擎起好、待机画面备好, 可以说话了
-                  {"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped"}   每 2 秒一次
+                  {"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped","holds"}   每 2 秒一次
                   {"type":"ended","session","why"}                     这一场结束 (停播 / 出错 / 到上限)
                   二进制 = 预览 JPEG (0xFF 开头); 或 1 字节类型 + 分片 MP4 (0x02 初始化段 / 0x01 分片, 每片从关键帧开始)
   服务器 → 本机   {"type":"start","session","image"(base64),"size":[w,h],"upscale","rtmp":[…],"prompt","overlay","max_s"}
