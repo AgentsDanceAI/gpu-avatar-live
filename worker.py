@@ -1,0 +1,752 @@
+#!/usr/bin/env python3
+"""gpu-avatar-live worker —— 把 locavatar (Vidu S3 Avatar Mini 单卡实现) 变成「能直播的数字人」。
+
+跑在显卡机上。它主动用 WebSocket 连你的服务器报到; 服务器发一张形象图开一场, 再源源不断发「数字人要说的话」(PCM);
+它切段交给 `vidu_generate --live-worker` 出画面, 没人说话时放待机画面, 段与段之间交叉淡化, 然后:
+  · 推 RTMP (可以直接填抖音 / B 站 / 视频号的推流地址);
+  · 回传分片 MP4 (24 帧带声音), 网页用 MediaSource 直接播;
+  · 回传每秒 4 张 JPEG 预览 (浏览器不支持 MediaSource 时用)。
+
+  你的服务器 ──WS (PCM / 指令)──▶ 本机 (这个脚本) ──stdin──▶ vidu_generate --live-worker
+                                        │◀──stdout (RGB 帧 + 48k 声音)──┘
+                                        ├── RTMP ──▶ 直播平台
+                                        └── 分片 MP4 / 预览 JPEG ──WS──▶ 你的服务器 ──▶ 网页
+
+为什么是显卡机主动连服务器: 很多算力平台开对外端口要额外认证 (比如 AutoDL 的自定义服务要实名), 主动连出去不用开任何端口,
+机器重启后脚本自己重连。鉴权: 票 = 「到期秒.HMAC-SHA256(密钥, 到期秒)[:32]」放在请求头 X-GPU-Ticket, 5 分钟有效。
+
+协议 (文字帧都是 JSON):
+  本机 → 服务器   {"type":"hello","name":显卡名,"v":1}                 连上就报到
+                  {"type":"ready","session","width","height","pushing"} 引擎起好、待机画面备好, 可以说话了
+                  {"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped"}   每 2 秒一次
+                  {"type":"ended","session","why"}                     这一场结束 (停播 / 出错 / 到上限)
+                  二进制 = 预览 JPEG (0xFF 开头); 或 1 字节类型 + 分片 MP4 (0x02 初始化段 / 0x01 分片, 每片从关键帧开始)
+  服务器 → 本机   {"type":"start","session","image"(base64),"size":[w,h],"upscale","rtmp":[…],"prompt","overlay","max_s"}
+                  二进制 = 24kHz 单声道 16 位 PCM (数字人要说的话)
+                  {"type":"flush"}       一句说完了: 攒着的声音马上拿去渲染
+                  {"type":"interrupt"}   打断: 丢掉没播的
+                  {"type":"stop","session"}
+
+声音怎么切: 引擎一次吃一个 1–12 秒 (0.5 秒一档) 的音频文件, 整段先过主干再一窗一窗出画面, 所以不能边收边画。
+收到 flush、或者 0.6 秒没新声音就切一段; 屏上空着时攒满 3 秒就先画 (早点开口), 正在说时攒满 6 秒再切 (接缝少);
+每段补静音到 0.5 秒的整数倍。说话和待机之间、段与段之间都做 5 帧交叉淡化; 待机画面 = 开场时用两个种子各生成 3 秒安静片段,
+首尾淡化接成一圈。
+
+用法:
+  AVATAR_SERVER_URL=wss://your.server/gpu/worker AVATAR_SECRET=… \
+  LOCAVATAR_BIN=/path/to/locavatar/build-sm120/bin/vidu_generate \
+  LOCAVATAR_MODELS=/path/to/models/avatar-mini-int4 \
+  python worker.py
+依赖: websockets, numpy, av (PyAV, 带 libx264 / aac), pillow; 中文角标要装中文字体 (fonts-wqy-microhei)。
+本地试跑用同目录的 demo_server.py。
+
+⚠️ 许可: 本脚本 MIT。但它驱动的 locavatar 引擎和 Vidu S3 权重有它们自己的许可 —— Vidu S3 社区许可:
+   美国 / 英国 / 欧盟 / 韩国不在授权范围; 商用要在界面上显著标注「Vidu S3」(推出去的画面默认带「AI 生成 · Powered by Vidu S3」角标);
+   年收入超过 100 万美元要另找授权方签。用之前自己读一遍原文。
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import hashlib
+import hmac
+import io
+import json
+import logging
+import os
+import pathlib
+import queue
+import shutil
+import tempfile
+import threading
+import time
+import wave
+
+import numpy as np
+
+log = logging.getLogger("gpu-avatar")
+
+FPS = 24
+OUT_RATE = 48000                     # 引擎吐的声音: 48k 立体声 16 位, 每帧 2000 个采样
+FRAME_SAMPLES = OUT_RATE // FPS
+FRAME_PCM_BYTES = FRAME_SAMPLES * 4
+SILENT = bytes(FRAME_PCM_BYTES)
+IN_RATE = 24000                      # 服务器发来的: 24k 单声道 16 位
+IN_BPS = IN_RATE * 2
+XFADE = 5                            # 交叉淡化帧数
+LEAD = 4                             # 新片段比「现在」晚几帧上屏 (给编码 / 推流一点余量)
+IDLE_SEEDS = (43, 44)
+IDLE_S = 3.0
+GAP_FLUSH_S = 0.6
+FIRST_SEG_S = 3.0                    # 屏上空着时攒 3 秒就开画 (12-14 实测: 等满 6 秒的话, 按 2 倍实时进声, 她晚 4.4 秒才开口)
+MAX_SEG_S = 6.0                     # 攒满 6 秒就切一段 (唱歌按实时喂, 不切的话画面要晚 10 秒)
+PREVIEW_EVERY = 6                    # 每 6 帧发一张预览 (每秒 4 张)
+PREVIEW_W = 360
+HARD_MAX_S = 4 * 3600                # 服务器那边有每场上限; 这里再兜一道, 防止服务器断了以后一直推
+TICKET_TTL_S = 300
+
+
+def ticket(secret: str, now: float | None = None) -> str:
+    exp = int((time.time() if now is None else now) + TICKET_TTL_S)
+    return f"{exp}.{hmac.new(secret.encode(), str(exp).encode(), hashlib.sha256).hexdigest()[:32]}"
+
+
+def blend(a: np.ndarray, b: np.ndarray, w: float) -> np.ndarray:
+    """a → b, w = b 的权重。"""
+    return (a.astype(np.float32) * (1 - w) + b.astype(np.float32) * w).round().astype(np.uint8)
+
+
+def pad_seconds(n_bytes: int) -> float:
+    """这段声音交给引擎时的时长: 补到 0.5 秒的整数倍, 至少 1 秒。"""
+    s = n_bytes / IN_BPS
+    return max(1.0, -(-s // 0.5) * 0.5)
+
+
+def write_wav(path: pathlib.Path, pcm: bytes, seconds: float) -> None:
+    need = int(seconds * IN_BPS)
+    data = pcm[:need] + bytes(max(0, need - len(pcm)))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(IN_RATE)
+        w.writeframes(data)
+
+
+# ── 引擎 (vidu_generate --live-worker) ─────────────────────────────────────────
+
+
+class Engine:
+    def __init__(self, binary: str, models: str, work: pathlib.Path):
+        self.binary, self.models, self.work = binary, models, work
+        self.proc: asyncio.subprocess.Process | None = None
+        self.width = self.height = 0
+        self.req = 0
+        self.lock = asyncio.Lock()
+
+    async def start(self, image: pathlib.Path, w: int, h: int, upscale: int, prompt: str) -> None:
+        nv = self._torch_nvidia()
+        env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True", "OMP_NUM_THREADS": "12"}
+        if nv:
+            libs = [str(nv / p) for p in ("cudnn/lib", "cuda_nvrtc/lib", "nvjitlink/lib")] + [str(nv.parent / "torch/lib")]
+            env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).rstrip(":")
+        cmd = [self.binary, "--live-worker", "--model-root", self.models, "--image", str(image),
+               "--avatar-size", str(w), str(h), "--output", str(self.work / "engine"),
+               "--cache-backbone-nvfp4", "--cache-refiner-nvfp4", "--cache-text-bf16", "--sage-attention", "all"]
+        if upscale == 2:
+            cmd += ["--nanovsr", f"{self.models}/upscale_models/nanovsr_644k_x4.safetensors", "--upscale", "2"]
+        if prompt:
+            cmd += ["--prompt", prompt]
+        errlog = open(self.work / "engine.log", "ab", buffering=0)  # noqa: SIM115  跟着进程活
+        self.proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                         stderr=errlog, env=env, limit=1 << 20)
+        ready = await asyncio.wait_for(self._message(), timeout=300)
+        if ready.get("event") != "ready" or ready.get("fps") != FPS:
+            raise RuntimeError(f"engine not ready: {str(ready)[:200]}")
+        self.width, self.height = int(ready["width"]), int(ready["height"])
+
+    @staticmethod
+    def _torch_nvidia() -> pathlib.Path | None:
+        with contextlib.suppress(Exception):
+            import importlib.util
+            spec = importlib.util.find_spec("torch")
+            if spec and spec.origin:
+                p = pathlib.Path(spec.origin).parent.parent / "nvidia"
+                return p if p.is_dir() else None
+        return None
+
+    async def _message(self) -> dict:
+        assert self.proc is not None and self.proc.stdout is not None
+        line = await self.proc.stdout.readline()
+        if not line:
+            raise RuntimeError("engine exited (see engine.log)")
+        return json.loads(line)
+
+    async def render(self, seconds: float, audio: pathlib.Path | None, seed: int, on_window) -> str:
+        """渲染一段; 每出一窗调 on_window(list[(rgb ndarray, pcm bytes)])。返回 done / cancelled。"""
+        async with self.lock:
+            assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
+            self.req += 1
+            req = {"id": self.req, "duration": seconds, "quiet": audio is None, "seed": seed}
+            if audio is not None:
+                req["audio"] = str(audio)
+            self.proc.stdin.write((json.dumps(req) + "\n").encode())
+            await self.proc.stdin.drain()
+            frame_bytes = self.width * self.height * 3
+            while True:
+                m = await self._message()
+                ev = m.get("event")
+                if ev in ("done", "cancelled"):
+                    return ev
+                if ev == "error":
+                    raise RuntimeError(str(m.get("message"))[:200])
+                if ev != "frames":
+                    continue
+                n = int(m["count"])
+                if m["rgb_bytes"] != n * frame_bytes or m["pcm_bytes"] != n * FRAME_PCM_BYTES:
+                    raise RuntimeError("bad media window")
+                rgb = await self.proc.stdout.readexactly(m["rgb_bytes"])
+                pcm = await self.proc.stdout.readexactly(m["pcm_bytes"])
+                arr = np.frombuffer(rgb, dtype=np.uint8).reshape(n, self.height, self.width, 3)
+                on_window([(arr[i], pcm[i * FRAME_PCM_BYTES:(i + 1) * FRAME_PCM_BYTES]) for i in range(n)])
+
+    def cancel(self) -> None:
+        if self.proc is not None and self.proc.stdin is not None and self.proc.returncode is None:
+            with contextlib.suppress(Exception):
+                self.proc.stdin.write((json.dumps({"cancel": self.req}) + "\n").encode())
+
+    async def close(self) -> None:
+        if self.proc is not None and self.proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self.proc.kill()
+            await self.proc.wait()
+        self.proc = None
+
+
+# ── 时间线: 第几帧该放什么 ──────────────────────────────────────────────────────
+
+
+class Timeline:
+    """按 24 fps 的墙钟排帧。说话的片段排在 frames 里; 没排到的帧放待机圈 (idle); 片段开头从当时屏上的画面淡入,
+    片段结束后淡回待机。"""
+
+    def __init__(self, idle: list[np.ndarray]):
+        self.idle = idle
+        self.t0 = time.monotonic()
+        self.frames: dict[int, tuple[np.ndarray, bytes]] = {}
+        self.tail = 0                                    # 下一个片段帧排在哪
+        self.fade_from: tuple[int, np.ndarray] | None = None   # (从第几帧开始淡回待机, 片段最后一帧)
+
+    def now(self) -> int:
+        return int((time.monotonic() - self.t0) * FPS)
+
+    def busy_s(self) -> float:
+        return max(0, self.tail - self.now()) / FPS
+
+    def _idle(self, i: int) -> np.ndarray:
+        return self.idle[i % len(self.idle)]
+
+    def shown(self, i: int) -> np.ndarray:
+        if i in self.frames:
+            return self.frames[i][0]
+        base = self._idle(i)
+        if self.fade_from is not None and 0 <= i - self.fade_from[0] < XFADE:
+            return blend(self.fade_from[1], base, (i - self.fade_from[0] + 1) / (XFADE + 1))
+        return base
+
+    def add(self, frames: list[tuple[np.ndarray, bytes]], *, first: bool) -> None:
+        now = self.now()
+        start = max(self.tail, now + (LEAD if first else 1))
+        if not first and start > self.tail and self.fade_from is not None:
+            hold = self.fade_from[1]                       # 下一窗来晚了: 停在上一窗最后一帧, 声音补静音
+            for i in range(max(self.tail, now), start):
+                self.frames[i] = (hold, SILENT)
+        if first:
+            frames = [(blend(self.shown(start + k), rgb, (k + 1) / (XFADE + 1)) if k < XFADE else rgb, pcm)
+                      for k, (rgb, pcm) in enumerate(frames)]
+        for k, fr in enumerate(frames):
+            self.frames[start + k] = fr
+        self.tail = start + len(frames)
+        if frames:
+            self.fade_from = (self.tail, frames[-1][0])
+
+    def cut(self) -> None:
+        """打断: 丢掉还没放的, 从当前画面淡回待机。"""
+        now = self.now()
+        shown = self.shown(now)
+        for i in [i for i in self.frames if i > now]:
+            del self.frames[i]
+        self.tail = now + 1
+        self.fade_from = (self.tail, shown)
+
+    def take(self, i: int) -> tuple[np.ndarray, bytes]:
+        for old in [k for k in self.frames if k < i - 2]:
+            del self.frames[old]
+        if i in self.frames:
+            return self.frames[i]
+        return self.shown(i), SILENT
+
+
+def idle_loop(clips: list[list[np.ndarray]]) -> list[np.ndarray]:
+    """几段安静片段首尾相接成一圈, 每个接缝淡化 XFADE 帧 (含最后一段接回第一段)。"""
+    seq: list[np.ndarray] = []
+    starts = []
+    for c in clips:
+        starts.append(len(seq))
+        seq += list(c)
+    n = len(clips)
+    for j in range(n):
+        prev_last = clips[j - 1][-1]
+        s = starts[j]
+        for k in range(min(XFADE, len(clips[j]))):
+            seq[s + k] = blend(prev_last, clips[j][k], (k + 1) / (XFADE + 1))
+    return seq
+
+
+# ── 输出: RTMP 推流 + 预览 + 角标 ────────────────────────────────────────────────
+
+
+def make_overlay(text: str, width: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """右下角的角标 (默认「AI 生成 · Powered by Vidu S3」): 返回 (RGB, alpha), 每帧按 alpha 叠上去。"""
+    if not text:
+        return None
+    from PIL import Image, ImageDraw, ImageFont
+
+    size = max(14, width // 40)
+    font = None
+    for cand in ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+        if os.path.exists(cand):
+            with contextlib.suppress(Exception):
+                font = ImageFont.truetype(cand, size)
+                break
+    if font is None:
+        font = ImageFont.load_default()
+        text = text.encode("ascii", "ignore").decode().strip(" ·") or "Powered by Vidu S3"
+    probe = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    l, t, r, b = probe.textbbox((0, 0), text, font=font)
+    pad = size // 2
+    img = Image.new("RGBA", (r - l + pad * 2, b - t + pad * 2), (0, 0, 0, 110))
+    ImageDraw.Draw(img).text((pad - l, pad - t), text, font=font, fill=(255, 255, 255, 235))
+    arr = np.asarray(img)
+    return arr[..., :3].copy(), (arr[..., 3:4].astype(np.float32) / 255.0)
+
+
+def apply_overlay(frame: np.ndarray, ov: tuple[np.ndarray, np.ndarray] | None) -> np.ndarray:
+    if ov is None:
+        return frame
+    rgb, a = ov
+    h, w = rgb.shape[:2]
+    fh, fw = frame.shape[:2]
+    m = max(8, fw // 48)
+    y0, x0 = fh - h - m, fw - w - m
+    if y0 < 0 or x0 < 0:
+        return frame
+    out = frame.copy()
+    region = out[y0:y0 + h, x0:x0 + w].astype(np.float32)
+    out[y0:y0 + h, x0:x0 + w] = (region * (1 - a) + rgb.astype(np.float32) * a).round().astype(np.uint8)
+    return out
+
+
+class RtmpOut:
+    """一路推流 = 一个独立的编码线程 (libx264 zerolatency + AAC)。队列满了丢帧, 不拖慢主时钟。"""
+
+    def __init__(self, url: str, w: int, h: int, bitrate: int = 3_000_000):
+        self.url, self.w, self.h, self.bitrate = url, w, h, bitrate
+        self.q: queue.Queue = queue.Queue(maxsize=FPS * 2)
+        self.ok = True
+        self.err = ""
+        self.dropped = 0
+        self.th = threading.Thread(target=self._run, daemon=True)
+        self.th.start()
+
+    def put(self, i: int, rgb: np.ndarray, pcm: bytes) -> None:
+        if not self.ok:
+            return
+        try:
+            self.q.put_nowait((i, rgb, pcm))
+        except queue.Full:
+            self.dropped += 1
+
+    def close(self) -> None:
+        with contextlib.suppress(queue.Full):
+            self.q.put_nowait(None)
+        self.th.join(timeout=5)
+
+    def _run(self) -> None:
+        import av
+
+        try:
+            c = av.open(self.url, mode="w", format="flv", timeout=(10, 10))
+            v = c.add_stream("libx264", rate=FPS, options={"preset": "veryfast", "tune": "zerolatency", "profile": "high"})
+            vc = v.codec_context
+            vc.width, vc.height, vc.pix_fmt = self.w, self.h, "yuv420p"
+            vc.bit_rate, vc.gop_size = self.bitrate, FPS * 2
+            a = c.add_stream("aac", rate=OUT_RATE)
+            ac = a.codec_context
+            ac.layout, ac.bit_rate = "stereo", 128_000
+            from fractions import Fraction
+            while (item := self.q.get()) is not None:
+                i, rgb, pcm = item
+                vf = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+                vf.pts, vf.time_base = i, Fraction(1, FPS)
+                af = av.AudioFrame(format="s16", layout="stereo", samples=FRAME_SAMPLES)
+                af.planes[0].update(pcm)
+                af.sample_rate, af.pts, af.time_base = OUT_RATE, i * FRAME_SAMPLES, Fraction(1, OUT_RATE)
+                for pkt in (*v.encode(vf), *a.encode(af)):
+                    c.mux(pkt)
+            for pkt in (*v.encode(None), *a.encode(None)):
+                c.mux(pkt)
+            c.close()
+        except Exception as e:  # noqa: BLE001
+            self.ok, self.err = False, f"{type(e).__name__}: {str(e)[:120]}"
+            log.warning("rtmp 推流断了: %s", self.err)
+
+
+class _Sink:
+    """PyAV 往里写的内存文件 (分片 MP4 只会顺序写, 不 seek)。"""
+
+    def __init__(self):
+        self.buf = bytearray()
+
+    def write(self, data) -> int:
+        self.buf += data
+        return len(data)
+
+    def drain(self) -> bytes:
+        out, self.buf = bytes(self.buf), bytearray()
+        return out
+
+
+class LiveMp4:
+    """给网页直接播的那一路: 真画面 24 帧 + 声音, 编成分片 MP4 (H.264 High@4.0 + AAC), 经服务器转给网页的 MediaSource
+    (codecs="avc1.640028,mp4a.40.2")。
+    每 0.5 秒一个关键帧、一个关键帧切一片 → 每片都能单独起播, 网页中途打开从最近一片接上就行。
+    on_chunk(kind, data) 在编码线程里调: kind 2 = 初始化段 (ftyp+moov), kind 1 = 一个分片 (moof+mdat)。"""
+
+    GOP = FPS // 2
+
+    def __init__(self, w: int, h: int, on_chunk, bitrate: int = 2_000_000):
+        self.w, self.h, self.on_chunk, self.bitrate = w, h, on_chunk, bitrate
+        self.q: queue.Queue = queue.Queue(maxsize=FPS * 2)
+        self.ok, self.err, self.dropped = True, "", 0
+        self.th = threading.Thread(target=self._run, daemon=True)
+        self.th.start()
+
+    put = RtmpOut.put
+    close = RtmpOut.close
+
+    def _run(self) -> None:
+        import av
+        from fractions import Fraction
+
+        try:
+            sink = _Sink()
+            c = av.open(sink, mode="w", format="mp4",
+                        options={"movflags": "empty_moov+default_base_moof+frag_keyframe", "flush_packets": "1"})
+            v = c.add_stream("libx264", rate=FPS, options={
+                "preset": "veryfast", "tune": "zerolatency", "profile": "high", "level": "4.0",
+                "x264-params": f"keyint={self.GOP}:min-keyint={self.GOP}:scenecut=0"})
+            vc = v.codec_context
+            vc.width, vc.height, vc.pix_fmt = self.w, self.h, "yuv420p"
+            vc.bit_rate, vc.gop_size = self.bitrate, self.GOP
+            a = c.add_stream("aac", rate=OUT_RATE)
+            ac = a.codec_context
+            ac.layout, ac.bit_rate = "stereo", 96_000
+            sent_init = False
+
+            def emit(data: bytes) -> None:
+                nonlocal sent_init
+                if not data:
+                    return
+                if not sent_init:
+                    at = data.find(b"moof")
+                    if at < 4:                      # 头还没写全, 等下一次
+                        sink.buf[:0] = data
+                        return
+                    self.on_chunk(2, data[:at - 4])
+                    sent_init, data = True, data[at - 4:]
+                self.on_chunk(1, data)
+
+            while (item := self.q.get()) is not None:
+                i, rgb, pcm = item
+                vf = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+                vf.pts, vf.time_base = i, Fraction(1, FPS)
+                af = av.AudioFrame(format="s16", layout="stereo", samples=FRAME_SAMPLES)
+                af.planes[0].update(pcm)
+                af.sample_rate, af.pts, af.time_base = OUT_RATE, i * FRAME_SAMPLES, Fraction(1, OUT_RATE)
+                for pkt in (*v.encode(vf), *a.encode(af)):
+                    c.mux(pkt)
+                emit(sink.drain())
+            c.close()
+        except Exception as e:  # noqa: BLE001
+            self.ok, self.err = False, f"{type(e).__name__}: {str(e)[:120]}"
+            log.warning("网页直播那一路断了: %s", self.err)
+
+
+def preview_jpeg(rgb: np.ndarray) -> bytes:
+    from PIL import Image
+
+    img = Image.fromarray(rgb)
+    w, h = img.size
+    img = img.resize((PREVIEW_W, round(h * PREVIEW_W / w)))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=70)
+    return buf.getvalue()
+
+
+# ── 一场 ────────────────────────────────────────────────────────────────────────
+
+
+class Session:
+    def __init__(self, sid: str, link: "Link", engine: Engine, work: pathlib.Path):
+        self.sid, self.link, self.engine, self.work = sid, link, engine, work
+        self.pcm = bytearray()
+        self.last_pcm = 0.0
+        self.segs: asyncio.Queue = asyncio.Queue()
+        self.tl: Timeline | None = None
+        self.outs: list[RtmpOut] = []
+        self.live: LiveMp4 | None = None       # 给网页直接播的那一路
+        self.live_pending = 0
+        self.live_dropped = 0
+        self.live_lock = threading.Lock()
+        self.overlay = None
+        self.tasks: list[asyncio.Task] = []
+        self.closed = False
+        self.speaking = False
+        self.seg_no = 0
+        self.started = time.time()
+        self.max_s = HARD_MAX_S
+
+    async def start(self, msg: dict) -> None:
+        img_bytes = base64.b64decode(msg["image"])
+        ext = ".png" if img_bytes[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
+        image = self.work / f"portrait{ext}"
+        image.write_bytes(img_bytes)
+        w, h = (int(x) for x in msg.get("size") or (384, 576))
+        upscale = 2 if int(msg.get("upscale") or 2) == 2 else 1
+        self.max_s = min(HARD_MAX_S, int(msg.get("max_s") or HARD_MAX_S) + 60)
+        await self.engine.start(image, w, h, upscale, str(msg.get("prompt") or ""))
+        clips: list[list[np.ndarray]] = []
+        for seed in IDLE_SEEDS:
+            frames: list[np.ndarray] = []
+            await self.engine.render(IDLE_S, None, seed, lambda win, fs=frames: fs.extend(rgb for rgb, _ in win))
+            clips.append(frames)
+        self.tl = Timeline(idle_loop(clips))
+        W, H = self.engine.width, self.engine.height
+        self.overlay = make_overlay(str(msg.get("overlay") if msg.get("overlay") is not None else "AI 生成 · Powered by Vidu S3"), W)
+        self.outs = [RtmpOut(u, W, H) for u in (msg.get("rtmp") or [])[:5] if str(u).startswith("rtmp")]
+        self.live = LiveMp4(W, H, self._live_chunk(asyncio.get_running_loop()))
+        self.tasks = [asyncio.create_task(self._clock()), asyncio.create_task(self._render()), asyncio.create_task(self._segmenter())]
+        await self.link.send_json({"type": "ready", "session": self.sid, "width": W, "height": H, "pushing": len(self.outs)})
+        log.info("开播 %s %dx%d 推流 %d 路", self.sid[-6:], W, H, len(self.outs))
+
+    def _live_chunk(self, loop):
+        def on_chunk(kind: int, data: bytes) -> None:
+            with self.live_lock:
+                if kind == 1 and self.live_pending > 24:
+                    self.live_dropped += 1
+                    return
+                self.live_pending += 1
+            fut = asyncio.run_coroutine_threadsafe(self.link.send_bytes(bytes([kind]) + data), loop)
+
+            def done(_f) -> None:
+                with self.live_lock:
+                    self.live_pending -= 1
+
+            fut.add_done_callback(done)
+        return on_chunk
+
+    # 声音进来
+    def feed(self, pcm: bytes) -> None:
+        if not self.closed:
+            self.pcm += pcm
+            self.last_pcm = time.monotonic()
+            # 屏上正空着 (待机) 时攒 3 秒就先画, 她早点开口; 已经在说的接着攒满 6 秒 (段越长接缝越少)
+            idle = self.segs.empty() and not self.speaking and (self.tl is None or self.tl.busy_s() < 0.5)
+            if len(self.pcm) >= (FIRST_SEG_S if idle else MAX_SEG_S) * IN_BPS:
+                self.flush()
+
+    def flush(self) -> None:
+        if self.pcm:
+            data, self.pcm = bytes(self.pcm), bytearray()
+            self.segs.put_nowait(data)
+
+    def interrupt(self) -> None:
+        self.pcm = bytearray()
+        while not self.segs.empty():
+            self.segs.get_nowait()
+        self.engine.cancel()
+        if self.tl is not None:
+            self.tl.cut()
+
+    async def _segmenter(self) -> None:
+        while not self.closed:
+            await asyncio.sleep(0.1)
+            if self.pcm and time.monotonic() - self.last_pcm >= GAP_FLUSH_S:
+                self.flush()
+
+    async def _render(self) -> None:
+        while not self.closed:
+            data = await self.segs.get()
+            secs = pad_seconds(len(data))
+            pieces = []
+            while secs > 12:                                  # 理论上到不了 (攒满 6 秒就切), 兜一道
+                pieces.append(data[:int(12 * IN_BPS)])
+                data, secs = data[int(12 * IN_BPS):], pad_seconds(len(data) - int(12 * IN_BPS))
+            pieces.append(data)
+            for piece in pieces:
+                self.seg_no += 1
+                path = self.work / f"seg{self.seg_no % 8}.wav"
+                write_wav(path, piece, pad_seconds(len(piece)))
+                first = [True]
+
+                def on_window(win, first=first):
+                    if self.tl is not None and not self.closed:
+                        self.tl.add(win, first=first[0])
+                        first[0] = False
+
+                self.speaking = True
+                try:
+                    await self.engine.render(pad_seconds(len(piece)), path, 42, on_window)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("渲染失败: %s", e)
+                    await self.stop("engine_error")
+                    return
+                finally:
+                    self.speaking = False
+
+    async def _clock(self) -> None:
+        assert self.tl is not None
+        i = self.tl.now()
+        last_stat = 0.0
+        while not self.closed:
+            target = self.tl.t0 + i / FPS
+            delay = target - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            elif delay < -0.5:                                # 落后太多 (机器卡了): 跳到现在, 不追
+                i = self.tl.now()
+            rgb, pcm = self.tl.take(i)
+            frame = apply_overlay(rgb, self.overlay)
+            for o in self.outs:
+                o.put(i, frame, pcm)
+            if self.live is not None:
+                self.live.put(i, frame, pcm)
+            if i % PREVIEW_EVERY == 0:
+                with contextlib.suppress(Exception):
+                    await self.link.send_bytes(await asyncio.to_thread(preview_jpeg, frame))
+            now = time.time()
+            if now - last_stat >= 2:
+                last_stat = now
+                bad = [o.err for o in self.outs if not o.ok]
+                await self.link.send_json({"type": "stat", "session": self.sid, "queued_s": round(self.tl.busy_s(), 1),
+                                           "speaking": self.speaking, "rtmp_errors": bad[:2],
+                                           "dropped": sum(o.dropped for o in self.outs), "live_dropped": self.live_dropped})
+                if self.outs and all(not o.ok for o in self.outs):
+                    await self.stop("rtmp_failed")
+                    return
+                if now - self.started > self.max_s:
+                    await self.stop("max_time")
+                    return
+            i += 1
+
+    async def stop(self, why: str) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        me = asyncio.current_task()
+        for t in self.tasks:
+            if t is not me:
+                t.cancel()
+        await self.engine.close()
+        for o in [*self.outs, *([self.live] if self.live else [])]:
+            await asyncio.to_thread(o.close)
+        with contextlib.suppress(Exception):
+            await self.link.send_json({"type": "ended", "session": self.sid, "why": why})
+        log.info("停播 %s why=%s 开了 %d 秒", self.sid[-6:], why, int(time.time() - self.started))
+
+
+# ── 和服务器的连接 ──────────────────────────────────────────────────────────────
+
+
+class Link:
+    def __init__(self, url: str, secret: str, binary: str, models: str, work: pathlib.Path):
+        self.url, self.secret, self.binary, self.models, self.work = url, secret, binary, models, work
+        self.ws = None
+        self.session: Session | None = None
+        self.send_lock = asyncio.Lock()
+
+    async def send_json(self, obj: dict) -> None:
+        if self.ws is not None:
+            async with self.send_lock:
+                await self.ws.send(json.dumps(obj, ensure_ascii=False))
+
+    async def send_bytes(self, data: bytes) -> None:
+        if self.ws is not None:
+            async with self.send_lock:
+                await self.ws.send(data)
+
+    async def run_forever(self) -> None:
+        import websockets
+
+        backoff = 2
+        while True:
+            try:
+                async with websockets.connect(self.url, additional_headers={"X-GPU-Ticket": ticket(self.secret)},
+                                              max_size=24 << 20, ping_interval=20, ping_timeout=40, open_timeout=20) as ws:
+                    self.ws = ws
+                    backoff = 2
+                    await self.send_json({"type": "hello", "name": gpu_name(), "v": 1})
+                    log.info("已连上服务器, 待命")
+                    await self._serve(ws)
+            except Exception as e:  # noqa: BLE001
+                log.warning("和服务器断了: %s", type(e).__name__)
+            finally:
+                self.ws = None
+                if self.session is not None:          # 服务器断了就停播, 不在没人管的情况下一直推
+                    await self.session.stop("server_lost")
+                    self.session = None
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 30)
+
+    async def _serve(self, ws) -> None:
+        async for raw in ws:
+            s = self.session
+            if isinstance(raw, bytes):
+                if s is not None and not s.closed:
+                    s.feed(raw)
+                continue
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            t = msg.get("type")
+            if t == "start":
+                if s is not None:
+                    await s.stop("replaced")
+                d = self.work / "session"
+                shutil.rmtree(d, ignore_errors=True)
+                d.mkdir(parents=True)
+                self.session = Session(str(msg.get("session") or ""), self, Engine(self.binary, self.models, d), d)
+                asyncio.create_task(self._start(self.session, msg))
+            elif s is None or s.closed:
+                continue
+            elif t == "flush":
+                s.flush()
+            elif t == "interrupt":
+                s.interrupt()
+            elif t == "stop":
+                await s.stop(str(msg.get("why") or "server_stop"))
+
+    async def _start(self, s: Session, msg: dict) -> None:
+        try:
+            await s.start(msg)
+        except Exception as e:  # noqa: BLE001
+            log.warning("开播失败: %s", e)
+            await s.stop(f"start_failed:{type(e).__name__}")
+
+
+def gpu_name() -> str:
+    with contextlib.suppress(Exception):
+        import subprocess
+        return subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
+                              timeout=10).stdout.strip().splitlines()[0]
+    return "gpu"
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    url = os.environ.get("AVATAR_SERVER_URL") or ""
+    secret = os.environ.get("AVATAR_SECRET") or ""
+    if not url or not secret:
+        raise SystemExit("要配 AVATAR_SERVER_URL (服务器的 WebSocket 地址) 和 AVATAR_SECRET (和服务器共用的密钥)")
+    binary = os.environ.get("LOCAVATAR_BIN") or "locavatar/build-sm120/bin/vidu_generate"
+    models = os.environ.get("LOCAVATAR_MODELS") or "models/avatar-mini-int4"
+    work = pathlib.Path(os.environ.get("GPU_WORK") or tempfile.gettempdir()) / "gpu-avatar"
+    work.mkdir(parents=True, exist_ok=True)
+    asyncio.run(Link(url, secret, binary, models, work).run_forever())
+
+
+if __name__ == "__main__":
+    main()

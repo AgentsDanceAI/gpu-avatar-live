@@ -1,0 +1,4 @@
+websockets>=12
+numpy
+av>=12
+pillow
