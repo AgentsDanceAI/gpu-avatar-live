@@ -28,9 +28,11 @@
                   {"type":"stop","session"}
 
 声音怎么切: 引擎一次吃一个 1–12 秒 (0.5 秒一档) 的音频文件, 整段先过主干再一窗一窗出画面, 所以不能边收边画。
-收到 flush、或者 0.6 秒没新声音就切一段; 屏上空着时攒满 3 秒就先画 (早点开口), 正在说时攒满 6 秒再切 (接缝少);
-每段补静音到 0.5 秒的整数倍。说话和待机之间、段与段之间都做 5 帧交叉淡化; 待机画面 = 开场时用两个种子各生成 3 秒安静片段,
-首尾淡化接成一圈。
+  · 服务器发 flush (一句说完) 或 1.2 秒没新声音 = 这句完了, 整句交给引擎, 只有这一段末尾补静音;
+  · 句子中间要切 (攒到 8 秒 / 屏上快播空 / 空着等了 2.5 秒) 只切在 0.5 秒整数倍里最安静的点, 不补静音 (补了就是说到一半停一下);
+  · 屏上还能放多久 = 已排上的 + 正在画的 − 还要画多久; 不够下一段出第一窗就先画攒到的, 不让画面停住干等。
+  说话和待机之间、段与段之间都做 5 帧交叉淡化; 待机画面 = 开场时用两个种子各生成 3 秒安静片段, 首尾淡化接成一圈。
+  实测 (RTX PRO 6000): 声音按 2 倍实时进来, 8 秒 + 30 秒两句只停住 1 帧; 按 1 倍实时进来也只停住 1 帧 (切得更碎)。
 
 用法:
   AVATAR_SERVER_URL=wss://your.server/gpu/worker AVATAR_SECRET=… \
@@ -78,9 +80,17 @@ XFADE = 5                            # 交叉淡化帧数
 LEAD = 4                             # 新片段比「现在」晚几帧上屏 (给编码 / 推流一点余量)
 IDLE_SEEDS = (43, 44)
 IDLE_S = 3.0
-GAP_FLUSH_S = 0.6
-FIRST_SEG_S = 3.0                    # 屏上空着时攒 3 秒就开画 (12-14 实测: 等满 6 秒的话, 按 2 倍实时进声, 她晚 4.4 秒才开口)
-MAX_SEG_S = 6.0                     # 攒满 6 秒就切一段 (唱歌按实时喂, 不切的话画面要晚 10 秒)
+# 切段 (早先的版本攒满 3 / 6 秒就硬切, 切在句子中间还补静音到 0.5 秒整数倍 ——
+# 一句话说到一半停一下; 声音进来得慢时第二段还没攒够第一段就播完了, 画面停住干等)。现在:
+#   · 一句话说完 (服务器发 flush) 或 1.2 秒没新声音 = 这句完了, 整句交给引擎, 只有这一段末尾补静音;
+#   · 句子中间要切 (攒到 MAX_SEG_S, 或屏上快播空了) 只切在 0.5 秒整数倍、挑最安静的那个点, 不补静音;
+#   · 屏上快播空了 (已排上的 + 正在画的, 减去下一段出第一窗要的时间, 不到 SAFETY_S) 就把攒到的先画, 不让画面停住。
+GAP_FLUSH_S = 1.2
+MAX_SEG_S = 8.0                      # 一段最长 8 秒 (引擎上限 12); 段越长接缝越少
+MIN_SEG_S = 1.5                      # 快播空时至少攒 1.5 秒再切 (太短的段接缝太密)
+IDLE_START_S = 2.5                   # 屏上空着、声音进来得慢: 等了 2.5 秒这句还没完就先画攒到的
+SAFETY_S = 0.5
+RENDER_SPEED = 1.8                   # 引擎出帧是实时的几倍 (PRO 6000 上 384×576 2× 约 2 倍, 留点余量)
 PREVIEW_EVERY = 6                    # 每 6 帧发一张预览 (每秒 4 张)
 PREVIEW_W = 360
 HARD_MAX_S = 4 * 3600                # 服务器那边有每场上限; 这里再兜一道, 防止服务器断了以后一直推
@@ -216,6 +226,7 @@ class Timeline:
         self.frames: dict[int, tuple[np.ndarray, bytes]] = {}
         self.tail = 0                                    # 下一个片段帧排在哪
         self.fade_from: tuple[int, np.ndarray] | None = None   # (从第几帧开始淡回待机, 片段最后一帧)
+        self.holds = 0                                   # 下一窗来晚、停在上一帧等的帧数 (就是「卡」)
 
     def now(self) -> int:
         return int((time.monotonic() - self.t0) * FPS)
@@ -241,6 +252,7 @@ class Timeline:
             hold = self.fade_from[1]                       # 下一窗来晚了: 停在上一窗最后一帧, 声音补静音
             for i in range(max(self.tail, now), start):
                 self.frames[i] = (hold, SILENT)
+                self.holds += 1
         if first:
             frames = [(blend(self.shown(start + k), rgb, (k + 1) / (XFADE + 1)) if k < XFADE else rgb, pcm)
                       for k, (rgb, pcm) in enumerate(frames)]
@@ -495,6 +507,8 @@ class Session:
         self.closed = False
         self.speaking = False
         self.seg_no = 0
+        self.pending_s = 0.0                 # 已交给引擎、还没排上时间线的秒数
+        self.utt_t0 = 0.0                    # 这一句第一包声音进来的时间
         self.started = time.time()
         self.max_s = HARD_MAX_S
 
@@ -540,22 +554,65 @@ class Session:
     # 声音进来
     def feed(self, pcm: bytes) -> None:
         if not self.closed:
+            if not self.pcm:
+                self.utt_t0 = time.monotonic()
             self.pcm += pcm
             self.last_pcm = time.monotonic()
-            # 屏上正空着 (待机) 时攒 3 秒就先画, 她早点开口; 已经在说的接着攒满 6 秒 (段越长接缝越少)
-            idle = self.segs.empty() and not self.speaking and (self.tl is None or self.tl.busy_s() < 0.5)
-            if len(self.pcm) >= (FIRST_SEG_S if idle else MAX_SEG_S) * IN_BPS:
-                self.flush()
+            self._maybe_cut()
+
+    def _runway_s(self) -> float:
+        """屏上还能连着放多久 —— 已排上时间线的 + 已交给引擎还没排上的, 减去这些还要画多久。"""
+        busy = self.tl.busy_s() if self.tl is not None else 0.0
+        return busy + self.pending_s - self.pending_s / RENDER_SPEED
+
+    def _maybe_cut(self) -> None:
+        buf = len(self.pcm) / IN_BPS
+        if buf >= MAX_SEG_S:
+            self._cut(MAX_SEG_S, "max")
+            return
+        runway = self._runway_s()
+        need = 0.3 + 0.17 * buf + SAFETY_S             # 这段交出去到出第一窗大约要多久 (主干 ~0.17 秒/秒)
+        if runway > 0.05 and buf >= MIN_SEG_S and runway < need:
+            self._cut(buf, "starve")                    # 屏上快播空了: 先画攒到的
+        elif runway <= 0.05 and buf >= 1.0 and time.monotonic() - self.utt_t0 >= IDLE_START_S:
+            self._cut(buf, "slow")                      # 屏上空着、声音来得慢: 别让人干等
+
+    def _cut(self, max_s: float, why: str) -> None:
+        """句子中间切一刀: 只切在 0.5 秒整数倍, 挑最后 1.5 秒里最安静的点; 切下来的不补静音, 剩下的留着接着攒。"""
+        step = IN_BPS // 2
+        hi = int(min(len(self.pcm), max_s * IN_BPS)) // step * step
+        if hi < IN_BPS:
+            return
+        a = np.frombuffer(bytes(self.pcm[:hi + 2400 * 2]), dtype=np.int16).astype(np.float32)
+        best, best_e = hi, None
+        for c in range(hi, max(IN_BPS, hi - 3 * step) - 1, -step):
+            k = c // 2
+            e = float(np.mean(a[max(0, k - 960):k + 960] ** 2)) if k < len(a) else 0.0   # 切点前后各 40 毫秒
+            if best_e is None or e < best_e:
+                best, best_e = c, e
+        data = bytes(self.pcm[:best])
+        del self.pcm[:best]
+        self._submit(data, pad=False, why=why)
+        if self.pcm:
+            self.utt_t0 = time.monotonic()
 
     def flush(self) -> None:
+        """这句说完了: 剩下的整段交出去 (末尾补静音到 0.5 秒整数倍)。"""
         if self.pcm:
             data, self.pcm = bytes(self.pcm), bytearray()
-            self.segs.put_nowait(data)
+            self._submit(data, pad=True, why="end")
+
+    def _submit(self, data: bytes, *, pad: bool, why: str) -> None:
+        secs = pad_seconds(len(data)) if pad else len(data) / IN_BPS
+        self.pending_s += secs
+        log.info("切段 %.1f 秒 (%s) 屏上还能放 %.1f 秒", secs, why, self._runway_s() - secs + secs / RENDER_SPEED)
+        self.segs.put_nowait((data, secs))
 
     def interrupt(self) -> None:
         self.pcm = bytearray()
         while not self.segs.empty():
             self.segs.get_nowait()
+        self.pending_s = 0.0
         self.engine.cancel()
         if self.tl is not None:
             self.tl.cut()
@@ -563,38 +620,40 @@ class Session:
     async def _segmenter(self) -> None:
         while not self.closed:
             await asyncio.sleep(0.1)
-            if self.pcm and time.monotonic() - self.last_pcm >= GAP_FLUSH_S:
+            if not self.pcm:
+                continue
+            if time.monotonic() - self.last_pcm >= GAP_FLUSH_S:
                 self.flush()
+            else:
+                self._maybe_cut()                        # 没有新声音进来时屏上照样在播, 也要看会不会播空
 
     async def _render(self) -> None:
         while not self.closed:
-            data = await self.segs.get()
-            secs = pad_seconds(len(data))
-            pieces = []
-            while secs > 12:                                  # 理论上到不了 (攒满 6 秒就切), 兜一道
-                pieces.append(data[:int(12 * IN_BPS)])
-                data, secs = data[int(12 * IN_BPS):], pad_seconds(len(data) - int(12 * IN_BPS))
-            pieces.append(data)
-            for piece in pieces:
-                self.seg_no += 1
-                path = self.work / f"seg{self.seg_no % 8}.wav"
-                write_wav(path, piece, pad_seconds(len(piece)))
-                first = [True]
+            data, secs = await self.segs.get()
+            self.seg_no += 1
+            path = self.work / f"seg{self.seg_no % 8}.wav"
+            write_wav(path, data, secs)
+            first = [True]
+            left = [secs]
 
-                def on_window(win, first=first):
-                    if self.tl is not None and not self.closed:
-                        self.tl.add(win, first=first[0])
-                        first[0] = False
+            def on_window(win, first=first, left=left):
+                if self.tl is not None and not self.closed:
+                    self.tl.add(win, first=first[0])
+                    first[0] = False
+                    got = min(left[0], len(win) / FPS)
+                    left[0] -= got
+                    self.pending_s = max(0.0, self.pending_s - got)
 
-                self.speaking = True
-                try:
-                    await self.engine.render(pad_seconds(len(piece)), path, 42, on_window)
-                except Exception as e:  # noqa: BLE001
-                    log.warning("渲染失败: %s", e)
-                    await self.stop("engine_error")
-                    return
-                finally:
-                    self.speaking = False
+            self.speaking = True
+            try:
+                await self.engine.render(secs, path, 42, on_window)
+            except Exception as e:  # noqa: BLE001
+                log.warning("渲染失败: %s", e)
+                await self.stop("engine_error")
+                return
+            finally:
+                self.speaking = False
+                self.pending_s = max(0.0, self.pending_s - left[0])
 
     async def _clock(self) -> None:
         assert self.tl is not None
@@ -622,7 +681,8 @@ class Session:
                 bad = [o.err for o in self.outs if not o.ok]
                 await self.link.send_json({"type": "stat", "session": self.sid, "queued_s": round(self.tl.busy_s(), 1),
                                            "speaking": self.speaking, "rtmp_errors": bad[:2],
-                                           "dropped": sum(o.dropped for o in self.outs), "live_dropped": self.live_dropped})
+                                           "dropped": sum(o.dropped for o in self.outs), "live_dropped": self.live_dropped,
+                                           "holds": self.tl.holds})
                 if self.outs and all(not o.ok for o in self.outs):
                     await self.stop("rtmp_failed")
                     return
