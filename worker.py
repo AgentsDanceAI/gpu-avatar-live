@@ -59,7 +59,9 @@ import logging
 import os
 import pathlib
 import queue
+import re
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -149,7 +151,8 @@ class Engine:
             cmd += ["--prompt", prompt]
         errlog = open(self.work / "engine.log", "ab", buffering=0)  # noqa: SIM115  跟着进程活
         self.proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                                         stderr=errlog, env=env, limit=1 << 20)
+                                                         stderr=errlog, env=env, limit=1 << 20,
+                                                         start_new_session=True)   # 自成一个进程组, 关的时候连子进程一起杀
         ready = await asyncio.wait_for(self._message(), timeout=300)
         if ready.get("event") != "ready" or ready.get("fps") != FPS:
             raise RuntimeError(f"engine not ready: {str(ready)[:200]}")
@@ -206,11 +209,19 @@ class Engine:
                 self.proc.stdin.write((json.dumps({"cancel": self.req}) + "\n").encode())
 
     async def close(self) -> None:
-        if self.proc is not None and self.proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                self.proc.kill()
-            await self.proc.wait()
-        self.proc = None
+        """整组杀掉, 最多等 5 秒。⚠️ 实际踩过: 只 kill 引擎再无限等 proc.wait(), 引擎没了 (显存 0)
+        却一直等不到 —— 停播收尾卡住, 后面的开播指令全排在后面, 开播台一直「开播中」。"""
+        proc, self.proc = self.proc, None
+        if proc is None or proc.returncode is not None:
+            return
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except asyncio.TimeoutError:
+            log.warning("引擎 5 秒没退干净, 不等了 (pid %s)", proc.pid)
 
 
 # ── 时间线: 第几帧该放什么 ──────────────────────────────────────────────────────
@@ -692,16 +703,19 @@ class Session:
             i += 1
 
     async def stop(self, why: str) -> None:
+        """每一步都限时, 哪一步卡住都不会把后面的开播堵死。"""
         if self.closed:
             return
         self.closed = True
+        log.info("停播中 %s why=%s", self.sid[-6:], why)
         me = asyncio.current_task()
         for t in self.tasks:
             if t is not me:
                 t.cancel()
         await self.engine.close()
         for o in [*self.outs, *([self.live] if self.live else [])]:
-            await asyncio.to_thread(o.close)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.to_thread(o.close), timeout=7)
         with contextlib.suppress(Exception):
             await self.link.send_json({"type": "ended", "session": self.sid, "why": why})
         log.info("停播 %s why=%s 开了 %d 秒", self.sid[-6:], why, int(time.time() - self.started))
@@ -716,16 +730,30 @@ class Link:
         self.ws = None
         self.session: Session | None = None
         self.send_lock = asyncio.Lock()
+        self.life_lock = asyncio.Lock()        # 同一时间只有一个开播 / 换场在做
 
     async def send_json(self, obj: dict) -> None:
-        if self.ws is not None:
-            async with self.send_lock:
-                await self.ws.send(json.dumps(obj, ensure_ascii=False))
+        await self._send(json.dumps(obj, ensure_ascii=False))
 
     async def send_bytes(self, data: bytes) -> None:
-        if self.ws is not None:
+        await self._send(data)
+
+    async def _send(self, data) -> None:
+        """10 秒发不出去 (网络堵死 / 对面不读) 就当这条连接坏了: 关掉让 run_forever 重连, 别让发送一直挂着把别的事堵住。"""
+        ws = self.ws
+        if ws is None:
+            return
+
+        async def go() -> None:
             async with self.send_lock:
-                await self.ws.send(data)
+                await ws.send(data)
+
+        try:
+            await asyncio.wait_for(go(), timeout=10)
+        except asyncio.TimeoutError:
+            log.warning("发给服务器 10 秒没发出去, 断开重连")
+            with contextlib.suppress(Exception):
+                await ws.close()
 
     async def run_forever(self) -> None:
         import websockets
@@ -751,6 +779,7 @@ class Link:
             backoff = min(backoff * 2, 30)
 
     async def _serve(self, ws) -> None:
+        """收服务器的消息。开播 / 停播放到单独的任务里做 (收尾可能要几秒), 这里只管接着收 —— 不能让一次收尾把后面的消息堵住。"""
         async for raw in ws:
             s = self.session
             if isinstance(raw, bytes):
@@ -762,22 +791,34 @@ class Link:
             except ValueError:
                 continue
             t = msg.get("type")
+            if t in ("start", "stop"):
+                log.info("收到 %s %s", t, str(msg.get("session") or "")[-6:])
             if t == "start":
-                if s is not None:
-                    await s.stop("replaced")
-                d = self.work / "session"
-                shutil.rmtree(d, ignore_errors=True)
-                d.mkdir(parents=True)
-                self.session = Session(str(msg.get("session") or ""), self, Engine(self.binary, self.models, d), d)
-                asyncio.create_task(self._start(self.session, msg))
+                asyncio.create_task(self._switch(msg))
             elif s is None or s.closed:
                 continue
             elif t == "flush":
                 s.flush()
             elif t == "interrupt":
                 s.interrupt()
-            elif t == "stop":
-                await s.stop(str(msg.get("why") or "server_stop"))
+            elif t == "stop" and str(msg.get("session") or s.sid) == s.sid:
+                asyncio.create_task(s.stop(str(msg.get("why") or "server_stop")))
+
+    async def _switch(self, msg: dict) -> None:
+        """换一场: 先把上一场收掉 (最多等 20 秒), 再起新的。每场单独一个工作目录, 上一场的目录在这里清掉。"""
+        old = self.session
+        if old is not None and not old.closed:          # 先停上一场 (它要是卡在起引擎, 停掉它锁才放得出来)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(old.stop("replaced"), timeout=20)
+        async with self.life_lock:
+            sid = str(msg.get("session") or "")
+            d = self.work / ("session-" + re.sub(r"[^A-Za-z0-9_-]", "", sid)[-24:])
+            for old_dir in self.work.glob("session*"):
+                if old_dir != d:
+                    shutil.rmtree(old_dir, ignore_errors=True)
+            d.mkdir(parents=True, exist_ok=True)
+            self.session = Session(sid, self, Engine(self.binary, self.models, d), d)
+            await self._start(self.session, msg)
 
     async def _start(self, s: Session, msg: dict) -> None:
         try:
