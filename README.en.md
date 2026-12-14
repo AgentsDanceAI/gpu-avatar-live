@@ -70,9 +70,9 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 
 ## 📊 Benchmarks
 
-Measured the same way the locavatar author measured the RTX 5090: `--benchmark`, the author's sample image, audio and prompt, 5 s clips, reporting `warm_generation_fps`. We ran NVFP4 mode (`--cache-backbone-nvfp4 --cache-refiner-nvfp4 --sage-attention all`).
+Measured the same way as the public RTX 5090 benchmark: `--benchmark`, the project's sample image, audio and prompt, 5 s clips, reporting `warm_generation_fps`. We ran NVFP4 mode (`--cache-backbone-nvfp4 --cache-refiner-nvfp4 --sage-attention all`).
 
-| Base | Upscale | Output | RTX PRO 6000 (NVFP4) | Author's RTX 5090 (MXFP8) |
+| Base | Upscale | Output | RTX PRO 6000 (NVFP4) | RTX 5090 (MXFP8) |
 |---|:---:|---|---:|---:|
 | 384×640 | 2× | 768×1280 | **45.1 fps** | 40.66 fps |
 | 480×800 | 2× | 960×1600 | **31.7 fps** | 26.99 fps |
@@ -100,7 +100,7 @@ In a live session (RTX PRO 6000, base 384×576 upscaled 2× to 768×1152):
 
 | What | Notes |
 |---|---|
-| GPU | Blackwell (sm_120). Tested on RTX 5090 (by the locavatar author) and RTX PRO 6000 (by us); other cards untested |
+| GPU | Blackwell (sm_120). Public benchmarks exist for the RTX 5090; we tested the RTX PRO 6000; other cards untested |
 | Software | Linux, CUDA 12.8, PyTorch 2.8.0 (cu128), gcc 11+. On AutoDL, pick the "PyTorch 2.8.0 / Python 3.12 / CUDA 12.8" image |
 | Disk | 52 GiB for all weights, about 31.6 GiB for just the NVFP4 files |
 | Time | Downloading weights dominates. From mainland China, hf-mirror gives 2–7 MB/s, i.e. 1.5–4.5 hours for 31.6 GiB |

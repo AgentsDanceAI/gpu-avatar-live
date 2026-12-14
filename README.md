@@ -70,9 +70,9 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 
 ## 📊 实测
 
-测法和 locavatar 作者测 RTX 5090 时相同：用 `--benchmark`、作者的示例图、音频和提示词，时长 5 秒，取 `warm_generation_fps`。我们用的是 NVFP4 模式（`--cache-backbone-nvfp4 --cache-refiner-nvfp4 --sage-attention all`）。
+测法和 RTX 5090 的公开跑分相同：用 `--benchmark`、项目自带的示例图、音频和提示词，时长 5 秒，取 `warm_generation_fps`。我们用的是 NVFP4 模式（`--cache-backbone-nvfp4 --cache-refiner-nvfp4 --sage-attention all`）。
 
-| 底图 | 放大 | 输出 | RTX PRO 6000（NVFP4） | 作者的 RTX 5090（MXFP8） |
+| 底图 | 放大 | 输出 | RTX PRO 6000（NVFP4） | RTX 5090（MXFP8） |
 |---|:---:|---|---:|---:|
 | 384×640 | 2× | 768×1280 | **45.1 fps** | 40.66 fps |
 | 480×800 | 2× | 960×1600 | **31.7 fps** | 26.99 fps |
@@ -100,7 +100,7 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 
 | 需要 | 说明 |
 |---|---|
-| 显卡 | Blackwell 架构（sm_120）。RTX 5090（locavatar 作者）和 RTX PRO 6000（我们）实测过，别的卡没测 |
+| 显卡 | Blackwell 架构（sm_120）。RTX 5090 有公开跑分，RTX PRO 6000 我们实测过，别的卡没测 |
 | 环境 | Linux、CUDA 12.8、PyTorch 2.8.0（cu128）、gcc 11+。AutoDL 上直接选「PyTorch 2.8.0 / Python 3.12 / CUDA 12.8」镜像 |
 | 磁盘 | 模型全量 52 GiB，只下 NVFP4 要用的文件约 31.6 GiB |
 | 时间 | 最费时间的是下模型：国内走 hf-mirror 只有 2–7 MB/s，31.6 GiB 要 1.5–4.5 小时 |
