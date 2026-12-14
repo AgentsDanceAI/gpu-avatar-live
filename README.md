@@ -122,3 +122,5 @@ python worker.py
 ## 交流
 
 有问题或改进建议，欢迎提 Issue 或在 Discussions 里讨论。
+
+交流 / 合作：ldg859（加好友请注明 GitHub 或 CSDN）
