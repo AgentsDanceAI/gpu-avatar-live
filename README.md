@@ -23,7 +23,8 @@
 | 文件 | 作用 |
 |---|---|
 | `worker.py` | 跑在显卡机上：连服务器、驱动 locavatar、切段、待机圈和交叉淡化、推 RTMP、回传分片 MP4 和预览 |
-| `demo_server.py` | 最小示例服务端：用一张图加一段音频开一场，把回传的画面存成 `out/live.mp4`。也是接自己服务端时的协议参考 |
+| `studio/` | **网页开播台**：大模型负责说话、接弹幕、谢礼物，显卡出画面，推流到抖音；网页直接看真画面；附带读抖音公屏的脚本（见第 5 节） |
+| `demo_server.py` | 最小命令行示例：用一张图加一段音频开一场，把回传的画面存成 `out/live.mp4`。也是接自己服务端时的协议参考 |
 
 ## 1. 装 locavatar（以 RTX 5090 / PRO 6000 为例，sm_120）
 
@@ -109,7 +110,43 @@ python worker.py
   - 二进制帧第一个字节是 `0x02` 时，后面是分片 MP4 的初始化段；`0x01` 是一片，每片都从关键帧开始，0.5 秒一片。网页用 `MediaSource` 播，codecs 写 `avc1.640028,mp4a.40.2`。新打开的网页先给初始化段，再给最近一片，就能接上。
   - `0xFF` 开头的是预览 JPEG，每秒 4 张。
 
-## 5. 许可
+## 5. 网页开播台（studio/）
+
+![网页开播台](img/07-studio.png)
+
+一个 Python 服务就能把整条直播链路串起来：
+
+```
+浏览器 (开播台网页) ──▶ studio.py ──Realtime WS──▶ 大模型 (直接出声音)
+                          │  ▲
+               PCM / 指令 ─┘  └─ 分片 MP4 / 预览
+                          ▼
+                     worker.py (显卡机) ──RTMP──▶ 抖音推流地址
+抖音直播间网页 + 读公屏脚本 ──POST /api/ingest──▶ studio.py (弹幕 / 礼物进队列)
+```
+
+- **开播**：在网页上传形象图，写名字、人设，选嗓子，填抖音推流地址（不填就只在网页里看），点「开播」。显卡机起引擎大约 13 秒，之后她会先打个招呼。
+- **大模型**：用 OpenAI Realtime 协议的语音模型，直接出 24k 声音，省掉单独的 TTS。默认接阿里百炼的 Qwen-Omni-Realtime；也能接 OpenAI 的 realtime 模型，设 `REALTIME_URL` 和 `REALTIME_OPENAI=1`。
+- **弹幕**：攒 4 秒一起回，一次最多回最近 4 条。礼物马上道谢。「点歌 歌名」会唱 `SONGS_DIR` 里的歌。30 秒没人说话，她会自己找话。
+- **让她照着说**：原样念出你给的一句话。
+- **网页直接看**：右边播的就是推出去的画面，24 帧带声音，大约晚 1 秒。点「只留画面」可以给直播伴侣抓窗口。
+- **读公屏**：开播电脑的 Chrome 装 Tampermonkey，再装 `studio/gongping_reader.user.js`，开播台页面上有安装链接。然后打开自己的抖音直播间网页，在脚本菜单里点「填上报地址」，粘贴开播台给的地址。脚本只读这个页面上已经显示出来的公屏，不调抖音接口，不抓包，也不登录任何账号。
+
+```bash
+pip install -r requirements.txt
+# 开播台 (任意一台机器, 显卡机能连到就行)
+STUDIO_TOKEN=网页登录口令 AVATAR_SECRET=和显卡机共用的密钥 REALTIME_API_KEY=百炼或 OpenAI 的 Key \
+  [REALTIME_URL=…] [SONGS_DIR=./songs] python studio/studio.py          # 默认 0.0.0.0:8080
+# 显卡机
+AVATAR_SERVER_URL=ws://开播台地址:8080/worker AVATAR_SECRET=同上 \
+LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
+```
+
+开播台对公网开放时，请放在 HTTPS 反向代理后面（Caddy / Nginx），worker 连接时用 `wss://`。
+
+⚠️ **抖音规范**：虚拟人直播要真人实时驱动，还要标注 AI 生成。开播时在抖音那边打开「内容由 AI 生成」；内置人设里已经写了「被问到就说自己是 AI 虚拟主播」。
+
+## 6. 许可
 
 - **本仓库代码**：MIT。
 - **locavatar 引擎和 Vidu S3 权重**：不在 MIT 范围内，各有各的许可。Vidu S3 社区许可的要点（以原文为准）：
