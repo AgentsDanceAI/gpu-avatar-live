@@ -35,7 +35,7 @@
 
 ## 🤔 Why
 
-Cloud real-time digital-human APIs bill by the second. Vidu's China site (public prices, December 2026) charges ¥0.03/s for its real-time avatar component (about **¥108/hour**) and ¥0.09 per 2 s for its full real-time avatar (about **¥162/hour**). Streaming around the clock costs a few thousand yuan a day.
+Cloud real-time digital-human APIs bill by the second. Vidu's China site (public prices, December 2026) charges CNY 0.03/s for its real-time avatar component (about **CNY 108/hour**) and CNY 0.09 per 2 s for its full real-time avatar (about **CNY 162/hour**). Streaming around the clock costs a few thousand CNY a day.
 
 Vidu S3 open-sourced the Avatar Mini weights, and [locavatar](https://github.com/locraftapp/locavatar) turned them into a single-GPU C++/CUDA engine that renders faster than real time on one RTX 5090. But locavatar is an offline tool: audio clip in, video clip out. Going live needs another layer:
 
@@ -46,10 +46,10 @@ Vidu S3 open-sourced the Avatar Mini weights, and [locavatar](https://github.com
 
 gpu-avatar-live is that layer, plus a web studio you can go live from.
 
-| Option | Cost per hour | Notes |
+| Option | Cost per hour (CNY) | Notes |
 |---|---:|---|
-| Cloud real-time avatar API | ¥108–162 | Vidu China-site public prices, billed per second |
-| **Self-hosted single GPU (this repo)** | **≈ ¥8.4** | Pay-as-you-go RTX PRO 6000 on AutoDL (Dec 2026); only electricity on your own card |
+| Cloud real-time avatar API | 108–162 | Vidu China-site public prices, billed per second |
+| **Self-hosted single GPU (this repo)** | **≈ 8.4** | Pay-as-you-go RTX PRO 6000 on AutoDL (Dec 2026); only electricity on your own card |
 
 <sub>Check each provider for current prices. Self-hosting also pays for the LLM (realtime voice) separately.</sub>
 
