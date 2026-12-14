@@ -21,7 +21,7 @@
   <img src="https://img.shields.io/badge/GPU-RTX_5090_·_PRO_6000-76B900?logo=nvidia&logoColor=white" alt="RTX 5090 · RTX PRO 6000">
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/Output-RTMP_·_fMP4_·_WebSocket-111111" alt="RTMP · fMP4 · WebSocket">
-  <a href="https://github.com/AgentsDanceAI/gpu-avatar-live/discussions"><img src="https://img.shields.io/github/discussions/AgentsDanceAI/gpu-avatar-live?logo=github&label=Discussions&color=24292F" alt="Discussions"></a>
+  <a href="https://github.com/AgentsDanceAI/gpu-avatar-live/discussions"><img src="https://img.shields.io/badge/Discussions-Q%26A-24292F?logo=github&logoColor=white" alt="Discussions"></a>
   <a href="https://x.com/AgentsDanceAI"><img src="https://img.shields.io/badge/X-@AgentsDanceAI-000000?logo=x&logoColor=white" alt="X"></a>
 </p>
 
@@ -48,7 +48,7 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 
 | Option | Cost per hour | Notes |
 |---|---:|---|
-| Cloud real-time avatar API | ¥108 – 162 | Vidu China-site public prices, billed per second |
+| Cloud real-time avatar API | ¥108–162 | Vidu China-site public prices, billed per second |
 | **Self-hosted single GPU (this repo)** | **≈ ¥8.4** | Pay-as-you-go RTX PRO 6000 on AutoDL (Dec 2026); only electricity on your own card |
 
 <sub>Check each provider for current prices. Self-hosting also pays for the LLM (realtime voice) separately.</sub>

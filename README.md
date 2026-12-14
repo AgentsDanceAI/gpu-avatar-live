@@ -21,7 +21,7 @@
   <img src="https://img.shields.io/badge/GPU-RTX_5090_·_PRO_6000-76B900?logo=nvidia&logoColor=white" alt="RTX 5090 · RTX PRO 6000">
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/输出-RTMP_·_fMP4_·_WebSocket-111111" alt="RTMP · fMP4 · WebSocket">
-  <a href="https://github.com/AgentsDanceAI/gpu-avatar-live/discussions"><img src="https://img.shields.io/github/discussions/AgentsDanceAI/gpu-avatar-live?logo=github&label=Discussions&color=24292F" alt="Discussions"></a>
+  <a href="https://github.com/AgentsDanceAI/gpu-avatar-live/discussions"><img src="https://img.shields.io/badge/Discussions-讨论区-24292F?logo=github&logoColor=white" alt="Discussions"></a>
   <a href="https://x.com/AgentsDanceAI"><img src="https://img.shields.io/badge/X-@AgentsDanceAI-000000?logo=x&logoColor=white" alt="X"></a>
 </p>
 
@@ -48,7 +48,7 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 
 | 方案 | 每小时成本 | 说明 |
 |---|---:|---|
-| 云端实时数字人 API | ¥108 – 162 | Vidu 国内站公开价，按秒计费 |
+| 云端实时数字人 API | ¥108–162 | Vidu 国内站公开价，按秒计费 |
 | **单卡自建（本项目）** | **≈ ¥8.4** | AutoDL 按量租一张 RTX PRO 6000 的价格（2026-12）；自有显卡只花电费 |
 
 <sub>价格以各平台官网为准。自建这边还要另付大模型（Realtime 语音）的调用费。</sub>
