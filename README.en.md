@@ -248,25 +248,25 @@ The worker opens the WebSocket to the server. It authenticates with the header `
 
 **Server → worker**
 
-| Message | Description |
-|---|---|
-| `{"type":"start","session","image","size":[w,h],"upscale","rtmp":[…],"prompt","overlay","max_s"}` | Start a session. `image` is a base64 JPG / PNG |
-| binary frame | 24 kHz mono 16-bit PCM: what the avatar says |
-| `{"type":"flush"}` | End of sentence: render the buffered audio now. With streaming TTS or LLMs, send it on events like `response.done` |
-| `{"type":"interrupt"}` | Interrupt and drop everything not yet played |
-| `{"type":"stop","session"}` | Stop the session |
+| Message `type` | Fields | Description |
+|---|---|---|
+| `start` | `session` · `image` · `size` · `upscale` · `rtmp` · `prompt` · `overlay` · `max_s` | Start a session. `image` is a base64 JPG / PNG, `size` is `[w, h]`, `rtmp` is a list of push URLs |
+| binary frame | — | 24 kHz mono 16-bit PCM: what the avatar says |
+| `flush` | — | End of sentence: render the buffered audio now. With streaming TTS or LLMs, send it on events like `response.done` |
+| `interrupt` | — | Interrupt and drop everything not yet played |
+| `stop` | `session` | Stop the session |
 
 **Worker → server**
 
-| Message | Description |
-|---|---|
-| `{"type":"hello","name","v":1}` | Sent on connect; `name` is the GPU name |
-| `{"type":"ready","session","width","height","pushing"}` | Engine and idle loop ready; start talking |
-| `{"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped","holds"}` | Every 2 s. `holds` is the cumulative number of held frames, i.e. stutter |
-| `{"type":"ended","session","why"}` | Session over (stopped / error / time limit) |
-| binary `0x02` + data | Fragmented-MP4 init segment (H.264 High@4.0 + AAC) |
-| binary `0x01` + data | One fragment, 0.5 s each, always starting on a keyframe |
-| binary `0xFF` + data | Preview JPEG, 4 per second |
+| Message `type` | Fields | Description |
+|---|---|---|
+| `hello` | `name` · `v` | Sent on connect; `name` is the GPU name |
+| `ready` | `session` · `width` · `height` · `pushing` | Engine and idle loop ready; start talking |
+| `stat` | `session` · `queued_s` · `speaking` · `rtmp_errors` · `dropped` · `live_dropped` · `holds` | Every 2 s. `holds` is the cumulative number of held frames, i.e. stutter |
+| `ended` | `session` · `why` | Session over (stopped / error / time limit) |
+| binary `0x02` | — | Followed by the fragmented-MP4 init segment (H.264 High@4.0 + AAC) |
+| binary `0x01` | — | Followed by one fragment, 0.5 s each, always starting on a keyframe |
+| binary `0xFF` | — | Followed by a preview JPEG, 4 per second |
 
 Browsers play it with `MediaSource` using codecs `avc1.640028,mp4a.40.2`. A newly opened page receives the init segment and then the latest fragment, and joins the live stream from there.
 

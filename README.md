@@ -250,25 +250,25 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 
 **服务器 → worker**
 
-| 消息 | 说明 |
-|---|---|
-| `{"type":"start","session","image","size":[w,h],"upscale","rtmp":[…],"prompt","overlay","max_s"}` | 开一场。`image` 是 base64 的 JPG / PNG |
-| 二进制帧 | 24 kHz 单声道 16 位 PCM，是数字人要说的话 |
-| `{"type":"flush"}` | 一句说完了，把攒着的声音马上拿去画。流式 TTS 或大模型在 `response.done` 这类事件上发 |
-| `{"type":"interrupt"}` | 打断，没播的全部丢掉 |
-| `{"type":"stop","session"}` | 停播 |
+| 消息 `type` | 字段 | 说明 |
+|---|---|---|
+| `start` | `session` · `image` · `size` · `upscale` · `rtmp` · `prompt` · `overlay` · `max_s` | 开一场。`image` 是 base64 的 JPG / PNG，`size` 是 `[宽, 高]`，`rtmp` 是推流地址列表 |
+| 二进制帧 | — | 24 kHz 单声道 16 位 PCM，是数字人要说的话 |
+| `flush` | — | 一句说完了，把攒着的声音马上拿去画。流式 TTS 或大模型在 `response.done` 这类事件上发 |
+| `interrupt` | — | 打断，没播的全部丢掉 |
+| `stop` | `session` | 停播 |
 
 **worker → 服务器**
 
-| 消息 | 说明 |
-|---|---|
-| `{"type":"hello","name","v":1}` | 连上就报到，`name` 是显卡名 |
-| `{"type":"ready","session","width","height","pushing"}` | 引擎起好、待机画面备好，可以说话了 |
-| `{"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped","holds"}` | 每 2 秒一次。`holds` 是累计停帧数，也就是「卡」了几帧 |
-| `{"type":"ended","session","why"}` | 这一场结束（停播 / 出错 / 到时长上限） |
-| 二进制帧 `0x02` + 数据 | 分片 MP4 的初始化段（H.264 High@4.0 + AAC） |
-| 二进制帧 `0x01` + 数据 | 一个分片，0.5 秒一片，每片从关键帧开始 |
-| 二进制帧 `0xFF` + 数据 | 预览 JPEG，每秒 4 张 |
+| 消息 `type` | 字段 | 说明 |
+|---|---|---|
+| `hello` | `name` · `v` | 连上就报到，`name` 是显卡名 |
+| `ready` | `session` · `width` · `height` · `pushing` | 引擎起好、待机画面备好，可以说话了 |
+| `stat` | `session` · `queued_s` · `speaking` · `rtmp_errors` · `dropped` · `live_dropped` · `holds` | 每 2 秒一次。`holds` 是累计停帧数，也就是「卡」了几帧 |
+| `ended` | `session` · `why` | 这一场结束（停播 / 出错 / 到时长上限） |
+| 二进制 `0x02` | — | 后面是分片 MP4 的初始化段（H.264 High@4.0 + AAC） |
+| 二进制 `0x01` | — | 后面是一个分片，0.5 秒一片，每片从关键帧开始 |
+| 二进制 `0xFF` | — | 后面是预览 JPEG，每秒 4 张 |
 
 网页用 `MediaSource` 播放，codecs 写 `avc1.640028,mp4a.40.2`。新打开的网页先收初始化段，再收最近一片，就能接上直播。
 
