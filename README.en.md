@@ -62,10 +62,12 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 - **One picture, three outputs.** RTMP to the platform; fragmented MP4 back to the web page, played with MediaSource about 1 s behind the stream; 4 JPEG previews per second as a fallback for browsers without MediaSource.
 - **Switching sessions never hangs.** The engine runs in its own process group and is stopped as a group; every teardown step has a timeout, and start/stop never block message handling.
 - **Web studio included.** The LLM speaks directly, answers chat, thanks gifts, sings requested songs and makes small talk when the room is quiet; a userscript reads Douyin's live chat.
+- **No GPU needed, if you prefer.** The studio can render with Vidu's cloud real-time avatar component instead; the managed room pushes straight to Douyin. It is billed per second, so stop, time limit and process exit all hang up first.
 - **Compliance badge.** The pushed picture carries "AI 生成 · Powered by Vidu S3" in the bottom-right corner by default.
 
 ## 📰 News
 
+- **2026-12-15** **Vidu cloud renderer**: the studio can now render with Vidu's real-time avatar component, no GPU required. See [Vidu cloud renderer](#️-vidu-cloud-renderer).
 - **2026-12-14** 🎉 **First open-source release**: GPU-side worker `worker.py`, CLI demo `demo_server.py`, web studio `studio/`. The same day brought two fixes: no stutter when cutting inside a sentence, and no hang when switching sessions.
 
 ## 📊 Benchmarks
@@ -177,7 +179,14 @@ LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
 
 Open the studio, log in, upload a portrait and press "开播" (Go live). The GPU box needs about 13 s to start the engine, then the avatar greets the room.
 
-> The studio refuses to start if `STUDIO_TOKEN`, `AVATAR_SECRET` or `REALTIME_API_KEY` is missing. On the public internet, put it behind an HTTPS reverse proxy (Caddy / Nginx) and have the worker connect with `wss://`.
+No GPU box? The studio can render with Vidu cloud instead (see [Vidu cloud renderer](#️-vidu-cloud-renderer)):
+
+```bash
+STUDIO_TOKEN=web-login-password REALTIME_API_KEY=dashscope-key VIDU_API_KEY=vidu-open-platform-key \
+STUDIO_MAX_SECONDS=30 python studio/studio.py        # 30 s trial; drop it for real streams
+```
+
+> `STUDIO_TOKEN` and `REALTIME_API_KEY` are required, plus at least one of `AVATAR_SECRET` (own GPU) or `VIDU_API_KEY` (Vidu cloud); otherwise the studio refuses to start. On the public internet, put it behind an HTTPS reverse proxy (Caddy / Nginx) and have the worker connect with `wss://`.
 
 Stuck? See the [FAQ](#-faq).
 
@@ -185,14 +194,37 @@ Stuck? See the [FAQ](#-faq).
 
 `studio/` is a single-file Python server plus two static pages. It covers everything a stream needs:
 
+- **Renderer**: your own GPU (worker.py) or Vidu cloud; whichever is configured can be chosen.
 - **Go live**: upload a portrait, set a name and persona, pick a voice, optionally paste the platform's RTMP URL (leave it empty to watch only in the browser), and start. Each session runs at most 4 hours.
 - **LLM**: any OpenAI Realtime-protocol voice model, producing 24 kHz speech directly, so no separate TTS is needed. Defaults to Alibaba DashScope Qwen-Omni-Realtime; for OpenAI set `REALTIME_URL` and `REALTIME_OPENAI=1`.
 - **Chat and gifts**: chat is batched every 4 s, and the avatar answers up to the 4 latest messages; gifts are thanked immediately; "点歌 <title>" plays the matching song from `SONGS_DIR`; after 30 s of silence the avatar starts small talk.
 - **Say this**: type a line and the avatar reads it out verbatim.
-- **Live view**: the right-hand player shows exactly what is being pushed, 24 fps with audio, about 1 s behind. "只留画面" (clean view) hides everything else so streaming software can capture the window.
+- **Live view**: the right-hand player shows exactly what is being pushed, 24 fps with audio, about 1 s behind. "只留画面" (clean view) hides everything else so streaming software can capture the window. With Vidu cloud, the page watches the platform-managed RTC room.
 - **Douyin chat reader**: on the streaming computer, install Tampermonkey in Chrome and then `studio/gongping_reader.user.js` (the studio page links to it). Open your Douyin live-room page, choose "填上报地址" (set ingest URL) in the script menu and paste the URL the studio shows. The script only reads chat already rendered on the page: no Douyin API calls, no traffic capture, no login.
 
 > **Douyin rules**: virtual-human streams must be driven by a real person in real time and labelled as AI-generated. Turn on "内容由 AI 生成" (AI-generated content) on Douyin when you go live. The built-in persona already tells viewers it is an AI streamer when asked.
+
+## ☁️ Vidu cloud renderer
+
+No GPU, or just want to try it first? The studio can render with Vidu's open-platform real-time avatar component instead. The LLM, chat and gift logic stay in your own studio; Vidu only turns the speech into a talking avatar and pushes it from a platform-managed room straight to your RTMP URL.
+
+1. Create an API key on the [Vidu open platform](https://platform.vidu.cn) and set it as `VIDU_API_KEY`;
+2. In the studio, choose "Vidu 云端" (Vidu cloud) under "谁出画面" (renderer); everything else works the same;
+3. Once live, the page joins the managed room with Alibaba Cloud's RTC web SDK, receive-only.
+
+| What | API |
+|---|---|
+| Start a session | `POST /live/s_avatar/component`: `model` (default `vidu-s3`) · `resolution` (default `720p`) · `image_uri` (portrait as data URI) · `persona` · `managed_rtc: {provider: artc}` · `rtmp_urls` |
+| Send speech | `WSS /live/v1/external-lives/{id}/stream`: send `conn_init` (type=1); after a successful ack (type=2), send 24 kHz mono 16-bit PCM as binary frames, 100 ms each |
+| Her words | type=10, used by the platform to pick gestures |
+| Hang up | we send type=5; type=6 means the platform hung up |
+
+**Billed per second, and hanging up is on you.** The component is billed per second (1 credit/s), and there is no HTTP hang-up endpoint: the only way to end a session is a hang-up message on its WebSocket. The studio therefore:
+
+- hangs up on stop, on the time limit and on process exit (Ctrl-C);
+- opens a second connection just to hang up if the session was created but its WebSocket would not connect;
+- counts the time limit from session creation; set `STUDIO_MAX_SECONDS=30` while trying it out;
+- if the process is killed outright, the platform ends the session on its own once the WebSocket drops.
 
 ## ⚙️ Configuration
 
@@ -211,8 +243,12 @@ Stuck? See the [FAQ](#-faq).
 | Env var | Default | Description |
 |---|---|---|
 | `STUDIO_TOKEN` | required | Web login password |
-| `AVATAR_SECRET` | required | Secret shared with the GPU box |
 | `REALTIME_API_KEY` | required | DashScope or OpenAI key |
+| `AVATAR_SECRET` | one of the two | Own GPU: secret shared with the GPU box |
+| `VIDU_API_KEY` | one of the two | Vidu cloud: Vidu open-platform API key |
+| `VIDU_API_URL` | `https://api.vidu.cn` | Vidu API base (China site) |
+| `VIDU_MODEL` / `VIDU_RESOLUTION` | `vidu-s3` / `720p` | Model and resolution for Vidu cloud |
+| `STUDIO_MAX_SECONDS` | empty | Hard cap per session in seconds, overriding the minutes on the page; for Vidu cloud it counts from session creation |
 | `REALTIME_URL` | DashScope `qwen3.8-omni-flash-realtime` | Any OpenAI Realtime-protocol endpoint |
 | `REALTIME_OPENAI` | empty | Set to `1` to send the `OpenAI-Beta` header OpenAI requires |
 | `SONGS_DIR` | empty | Songs for requests (wav / mp3 / m4a / flac / ogg); the file name is the song title |
@@ -240,6 +276,7 @@ Stuck? See the [FAQ](#-faq).
 
 - **worker.py** speaks one small protocol (below): it takes a portrait and PCM, and returns fragmented MP4, previews and stats. It does not care who produced the speech.
 - **studio.py** is one way to use that protocol: the LLM decides what to say; the studio feeds the audio to the GPU box and relays the picture to the browser. To plug in your own backend, follow `demo_server.py` (about 130 lines).
+- **Vidu cloud** follows the same speech-in, picture-out idea: the studio hands the same 24k PCM to Vidu's component, which renders and pushes.
 - **LLM keys stay on the studio.** The GPU box only holds the shared secret, so no other key ever lands on a rented machine.
 
 ## 📡 Protocol
@@ -313,13 +350,14 @@ The engine runs in its own process group and is stopped as a group, waiting at m
 - **The web page shows a few stills per second instead of video**: the browser lacks MediaSource (e.g. older iOS Safari) and fell back to previews. Use desktop Chrome or Edge.
 - **An anime avatar comes out photoreal**: the engine defaults to a photoreal streamer look. Describe the art style in `--prompt` (the studio's appearance field), e.g. `2D cel-shaded anime style`.
 - **RTMP push fails**: `rtmp_errors` in `stat` keeps climbing. The push URL is usually wrong or expired; copy a fresh one from the platform.
+- **Vidu cloud says the session request timed out**: the platform occasionally stalls while creating a session. No session ID was returned and nothing is rendering yet; try again a bit later.
 
 ## 🛡️ Security
 
-- The studio refuses to start without `STUDIO_TOKEN` or `AVATAR_SECRET`. Use long random values and keep them out of git.
+- The studio refuses to start without `STUDIO_TOKEN`, or without at least one of `AVATAR_SECRET` / `VIDU_API_KEY`. Use long random values and keep them out of git.
 - On the public internet, put the studio behind an HTTPS reverse proxy and have the worker use `wss://`.
 - An RTMP push URL is the key to your live room: do not share screenshots of it or log it.
-- Only `AVATAR_SECRET` lives on the GPU box; LLM keys stay on the studio.
+- Only `AVATAR_SECRET` lives on the GPU box; LLM and Vidu keys stay on the studio, and the page only receives a one-off token for watching the room.
 - The chat-reader userscript only reads what the page already shows. It makes no Douyin API calls and never touches the account.
 
 ## ⚖️ Licenses & compliance

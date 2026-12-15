@@ -46,6 +46,8 @@
 <main>
   <div class="side">
     <div class="card">
+      <label>谁出画面</label>
+      <select id="renderer"><option value="gpu">自建显卡 (worker.py)</option><option value="vidu">Vidu 云端 (按秒计费)</option></select>
       <label>形象图 (竖图, 最好 2:3; JPG / PNG)</label>
       <div class="row"><input id="image" type="file" accept="image/png,image/jpeg"><img id="thumb" class="thumb fit" alt="" hidden></div>
       <label>名字</label><input id="name" value="小雨">
@@ -71,6 +73,7 @@
   <div>
     <div class="stage">
       <video id="video" autoplay playsinline muted hidden></video>
+      <video id="rtc" autoplay playsinline muted hidden></video>
       <img id="img" alt="" hidden>
       <span class="empty" id="empty">还没开播</span>
     </div>
@@ -99,14 +102,57 @@
     let s;
     try { s = await api("/api/state"); } catch (e) { say("读不到状态: " + e.message); return; }
     if (first) { first = false; $("#voices").innerHTML = s.voices.map((v) => `<option value="${esc(v)}">`).join(""); }
-    const r = s.room, w = s.worker;
-    $("#start").disabled = !!r.on || !w.online; $("#stop").disabled = !r.on; $("#live").hidden = !r.on;
+    const r = s.room, w = s.worker, sel = $("#renderer");
+    sel.options[0].disabled = !w.enabled; sel.options[1].disabled = !s.vidu;
+    if (sel.selectedOptions[0]?.disabled) sel.value = s.vidu && !w.online ? "vidu" : "gpu";
+    const can = sel.value === "vidu" ? s.vidu : w.online;
+    $("#start").disabled = !!r.on || !can; $("#stop").disabled = !r.on; $("#live").hidden = !r.on;
     $("#ingest").value = s.ingest_key ? `${location.origin}/api/ingest?key=${s.ingest_key}` : "";
     const g = r.gpu || {};
-    $("#top").textContent = [w.online ? `显卡机: ${w.name}` : "显卡机没连上 (worker.py 没在跑?)",
-      r.on ? `在播 ${r.name} 剩 ${mmss(r.left_s)}${r.pushing ? " · 直推中" : ""}${r.singing ? " · 在唱《" + r.singing + "》" : ""}${g.holds ? " · 停顿 " + g.holds + " 帧" : ""}` : (r.why ? "已停: " + r.why : "")].join("　");
+    $("#top").textContent = [!w.enabled ? "" : w.online ? `显卡机: ${w.name}` : "显卡机没连上 (worker.py 没在跑?)",
+      s.vidu ? "Vidu 云端可用" : "",
+      r.on ? `在播 ${r.name} 剩 ${mmss(r.left_s)}${r.pushing ? " · 直推中" : ""}${r.singing ? " · 在唱《" + r.singing + "》" : ""}${g.holds ? " · 停顿 " + g.holds + " 帧" : ""}` : (r.why ? "已停: " + r.why : "")].filter(Boolean).join("　");
     $("#log").innerHTML = (r.log || []).slice().reverse().map((l) => `<div class="${l.kind}">${new Date(l.t * 1000).toTimeString().slice(0, 8)} ${esc(l.text)}</div>`).join("");
-    showLive(!!r.on && !!r.left_s);
+    if (r.on && r.renderer === "vidu") { showLive(false); rtcShow(r.viewer || {}); }
+    else { rtcLeave(); showLive(!!r.on && !!r.left_s); }
+  }
+
+  /* ── Vidu 云端: 网页进平台托管的 RTC 房间 (阿里云 ARTC) 看她, 只收不发 ── */
+  const RTC_SDK = "https://g.alicdn.com/apsara-media-box/imp-web-rtc/7.1.9/aliyun-rtc-sdk.js";
+  const rtc = { engine: null, token: "", joining: false, failed: "" };
+  const loadSdk = () => window.AliRtcEngine ? Promise.resolve() : new Promise((ok, bad) => {
+    const el = document.createElement("script"); el.src = RTC_SDK; el.onload = ok; el.onerror = () => bad(new Error("RTC SDK 加载失败")); document.head.appendChild(el);
+  });
+  async function rtcShow(v) {
+    $("#rtc").hidden = false; $("#empty").hidden = true;
+    if (!v.token || rtc.joining || rtc.token === v.token || rtc.failed === v.token) return;
+    rtc.joining = true;
+    try {
+      await rtcLeave(true);
+      await loadSdk();
+      const e = rtc.engine = window.AliRtcEngine.getInstance();
+      await e.setChannelProfile?.("communication");
+      await e.setDefaultPublishLocalAudioStream?.(false);
+      await e.setDefaultPublishLocalVideoStream?.(false);
+      await e.setDefaultSubscribeAllRemoteAudioStreams?.(soundOn);      // 没点「开声音」就不收她的声音, 免得一进房间就外放
+      await e.setDefaultSubscribeAllRemoteVideoStreams?.(true);
+      try { await e.muteAllRemoteAudioPlaying?.(!soundOn); } catch (_e) {}
+      e.on("remoteUserOnLineNotify", async (u) => { try { await e.subscribe?.(u); } catch (_e) {} });
+      e.on("videoSubscribeStateChanged", (u, _o, st) => { if (st === 3) { try { e.setRemoteViewConfig($("#rtc"), u, 1); say("画面来了", true); } catch (_e) {} } });
+      await e.enableLocalVideo?.(false);
+      await e.joinChannel(v.token, v.user_id);
+      rtc.token = v.token;
+      try { await e.muteAllRemoteAudioPlaying?.(!soundOn); } catch (_e) {}
+    } catch (err) { rtc.failed = v.token; say("看不到画面: " + err.message); await rtcLeave(true); }
+    finally { rtc.joining = false; }
+  }
+  // ⚠️ AliRtcEngine.getInstance() 是全页面单例: 每场结束都 leave + destroy, 下一场拿到的才是新引擎
+  async function rtcLeave(keepVisible) {
+    const e = rtc.engine; rtc.engine = null; rtc.token = "";
+    try { await e?.leaveChannel?.(); } catch (_e) {}
+    try { await e?.destroy?.(); } catch (_e) {}
+    $("#rtc").srcObject = null;
+    if (!keepVisible) $("#rtc").hidden = true;
   }
 
   /* ── 真画面: 分片 MP4 → MediaSource (24 帧带声音, 晚约 1 秒); 浏览器放不了就退回每秒 4 张的图 ── */
@@ -168,12 +214,13 @@
     if (!f) { say("先选一张形象图"); return; }
     const fd = new FormData();
     fd.append("image", f);
-    for (const k of ["name", "who", "prompt", "voice", "rtmp", "minutes"]) fd.append(k, $("#" + k).value.trim());
-    $("#start").disabled = true; say("开播中… 显卡机起引擎要十几秒");
+    for (const k of ["renderer", "name", "who", "prompt", "voice", "rtmp", "minutes"]) fd.append(k, $("#" + k).value.trim());
+    $("#start").disabled = true; say($("#renderer").value === "vidu" ? "开播中… Vidu 建会话要十几秒 (从现在起按秒计费)" : "开播中… 显卡机起引擎要十几秒");
     try { await api("/api/start", fd); $("#rtmp").value = ""; say("已开播", true); } catch (e) { say("开播失败: " + e.message); }
     refresh();
   };
-  $("#stop").onclick = async () => { await api("/api/stop", {}).catch(() => {}); liveStop(); refresh(); };
+  $("#stop").onclick = async () => { await api("/api/stop", {}).catch(() => {}); liveStop(); await rtcLeave(); refresh(); };
+  $("#renderer").onchange = () => refresh();
 
   /* ── 弹幕 / 礼物 / 照着说 ── */
   const ev = (body, clear) => api("/api/event", body).then(() => { if (clear) clear.value = ""; refresh(); }).catch((e) => say("没发出去: " + e.message));
@@ -183,7 +230,10 @@
   $("#saySend").onclick = () => $("#sayText").value.trim() && ev({ kind: "say", text: $("#sayText").value }, $("#sayText"));
   $("#copy").onclick = () => navigator.clipboard?.writeText($("#ingest").value);
 
-  $("#sound").onclick = () => { soundOn = !soundOn; $("#video").muted = !soundOn; $("#sound").textContent = soundOn ? "关声音" : "开声音"; };
+  $("#sound").onclick = () => {
+    soundOn = !soundOn; $("#video").muted = !soundOn; $("#sound").textContent = soundOn ? "关声音" : "开声音";
+    try { rtc.engine?.subscribeAllRemoteAudioStreams?.(soundOn); rtc.engine?.muteAllRemoteAudioPlaying?.(!soundOn); } catch (_e) {}
+  };
   $("#clean").onclick = () => document.body.classList.add("clean");
   addEventListener("keydown", (e) => { if (e.key === "Escape") document.body.classList.remove("clean"); });
 

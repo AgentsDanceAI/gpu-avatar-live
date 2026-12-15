@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""数字人直播开播台 —— 一个网页把「大模型说话 + 显卡出画面 + 推流到抖音 + 读公屏弹幕」串起来。
+"""数字人直播开播台 —— 一个网页把「大模型说话 + 出画面 + 推流到抖音 + 读公屏弹幕」串起来。
+
+画面有两种出法, 开播时选:
+  · 自建显卡: worker.py (显卡机, 跑 locavatar) 出画面、推流, 回传分片 MP4 给网页;
+  · Vidu 云端: Vidu 开放平台「实时交互数字人组件版」出画面, 平台托管 RTC 房间直推抖音, 网页进房间看 (不用显卡机)。
 
   浏览器 (开播台网页) ──HTTP / WS──▶ studio.py ──Realtime WS──▶ 大模型 (Qwen-Omni-Realtime / OpenAI Realtime, 直接出声音)
-                                        │  ▲
-                        PCM / 指令 ──────┘  └── 分片 MP4 / 预览 (worker.py 回传)
-                                        ▼
-                                   worker.py (显卡机) ──RTMP──▶ 抖音推流地址
+                                        │
+                     24k PCM / 指令 ─────┤
+                                        ├──▶ worker.py (显卡机) ──RTMP──▶ 抖音推流地址      (分片 MP4 回传给网页)
+                                        └──▶ Vidu 云端 (组件版)   ──RTMP──▶ 抖音推流地址      (网页进托管 RTC 房间看)
   抖音直播间网页 + 读公屏脚本 ──POST /api/ingest?key=…──▶ studio.py (弹幕 / 礼物进这一场的队列)
 
 一场怎么转:
-  · 开播: 网页传形象图 + 人设 + 嗓子 → worker 起引擎 (十几秒) → 连大模型 → 她先打个招呼;
+  · 开播: 网页传形象图 + 人设 + 嗓子 → 显卡机起引擎 (十几秒) 或 Vidu 建会话 → 连大模型 → 她先打个招呼;
   · 弹幕攒 4 秒一起交给大模型回 (一次最多回最近 4 条); 礼物马上道谢; 「点歌 歌名」唱 SONGS_DIR 里的歌;
   · 网页「让她照着说」= 原样念 (包一层「把【】里的话原样念出来」, 实测比只换系统指令稳);
   · 30 秒没人说话她自己找话; 到时长上限自己停。
@@ -17,13 +21,21 @@
 
 配置 (环境变量):
   STUDIO_TOKEN        开播台网页的登录口令 (必填)
-  AVATAR_SECRET       和 worker 共用的密钥 (必填, worker 那边是同名环境变量)
   REALTIME_URL        大模型 Realtime 地址, 默认阿里百炼: wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime
                       OpenAI: wss://api.openai.com/v1/realtime?model=gpt-realtime (同时设 REALTIME_OPENAI=1)
   REALTIME_API_KEY    大模型的 API Key (必填)
+  AVATAR_SECRET       自建显卡用: 和 worker 共用的密钥 (worker 那边是同名环境变量)
+  VIDU_API_KEY        Vidu 云端用: Vidu 开放平台的 API Key (platform.vidu.cn 创建)
+  VIDU_API_URL        可选, 默认 https://api.vidu.cn (国内站)
+  VIDU_MODEL / VIDU_RESOLUTION   可选, 默认 vidu-s3 / 720p
   SONGS_DIR           可选: 放几首歌 (任意格式), 文件名 = 歌名, 观众发「点歌 歌名」就唱
+  STUDIO_MAX_SECONDS  可选: 每场最长多少秒 (盖过网页上填的分钟数; 试 Vidu 时设小一点, 比如 30, 从建会话那一刻算)
   HOST / PORT         默认 0.0.0.0:8080
-  worker 那边: AVATAR_SERVER_URL=ws://<这台机器>:8080/worker
+  AVATAR_SECRET 和 VIDU_API_KEY 至少配一个。worker 那边: AVATAR_SERVER_URL=ws://<这台机器>:8080/worker
+
+⚠️ Vidu 云端按秒计费 (组件版 1 积分/秒), 而且对方**没有 HTTP 挂断接口**, 只能在会话的 WebSocket 上发挂断。所以:
+   每场有时长上限; 停播 / 到点 / 进程退出 (Ctrl-C) 都先发挂断; 建好会话却连不上 WebSocket 时另开一条连接把它挂掉。
+   进程被 kill -9 的话, WebSocket 断开后对方约 15 秒自己收尾。
 
 ⚠️ 抖音规范: 虚拟人直播要真人实时驱动、要标 AI 生成 —— 开播时在抖音那边打开「内容由 AI 生成」; 人设里写了「被问到就说自己是 AI 虚拟主播」。
 """
@@ -154,6 +166,180 @@ class Brain:
                 await self.ws.close()
 
 
+# ── Vidu 云端出画面 (实时交互数字人组件版) ───────────────────────────────────────
+#
+#   POST {VIDU_API_URL}/live/s_avatar/component           建一场: 形象图 + 平台托管的 RTC 房间 + 推流地址
+#        → live.id, managed_rtc {token, user_id}            (网页拿 token / user_id 进房间看画面)
+#   WSS  …/live/v1/external-lives/{id}/stream?conn_id=…    先发 conn_init (type=1), 等 ack (type=2) 之后:
+#        二进制帧 = 24kHz 单声道 16 位 PCM 裸流 (大模型出的声音原样转过去, 官方建议 20 / 100 毫秒一包)
+#        type=10 她说的文字 (驱动动作) · type=5 挂断 · 对方 type=6 = 对方挂断
+#
+# ⚠️ 对方每 5 秒发一次 WebSocket ping, 15 秒没回 pong 就断 —— websockets 库默认自动回, 别关。
+# ⚠️ 一场只允许一条 WebSocket; 没有 HTTP 挂断接口, 挂断只能走 WebSocket 发 type=5。
+
+V_CONN_INIT, V_INIT_ACK, V_HANGUP, V_FORCE_HANGUP, V_OUTPUT_TEXT = 1, 2, 5, 6, 10
+V_FRAME = 4800                                       # 100 毫秒一包
+
+
+def vidu_base() -> str:
+    return (env("VIDU_API_URL") or "https://api.vidu.cn").rstrip("/")
+
+
+class ViduCloud:
+    def __init__(self) -> None:
+        self.live_id, self.viewer = "", {}
+        self.conn_id = "studio-" + secrets.token_hex(4)
+        self.seq = 1
+        self.ws = None
+        self.ready = asyncio.Event()
+        self.ended = ""                                  # 对方挂断 / 初始化失败 / 连接断开的原因
+        self.task: asyncio.Task | None = None
+        self.buf = b""
+        self.sent_bytes = 0
+        self.remote_hangup = False                       # 对方挂的 (不用我们再挂)
+        self.reaped = False
+        self._closing = False
+
+    @staticmethod
+    def _auth() -> dict:
+        return {"Authorization": f"Token {env('VIDU_API_KEY')}"}
+
+    def _ws_url(self, conn_id: str) -> str:
+        return re.sub(r"^http", "ws", vidu_base()) + f"/live/v1/external-lives/{self.live_id}/stream?conn_id={conn_id}"
+
+    def _frame(self, t: int, payload: dict | None = None) -> str:
+        m = json.dumps({"type": t, "live_id": self.live_id, "conn_id": self.conn_id, "seq_id": self.seq, "payload": payload or {}})
+        self.seq += 1
+        return m
+
+    async def create(self, image: bytes, persona: str, rtmp: list[str]) -> None:
+        import aiohttp
+
+        mime = "image/png" if image[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+        body = {"model": env("VIDU_MODEL") or "vidu-s3", "resolution": env("VIDU_RESOLUTION") or "720p",
+                "image_uri": f"data:{mime};base64," + base64.b64encode(image).decode(),
+                "persona": persona[:20000], "managed_rtc": {"provider": "artc"}}
+        if rtmp:
+            body["rtmp_urls"] = rtmp                    # 平台托管的房间才能直推抖音
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
+            async with s.post(vidu_base() + "/live/s_avatar/component", json=body, headers=self._auth()) as r:
+                status = r.status
+                try:
+                    j = await r.json(content_type=None) or {}
+                except ValueError:
+                    j = {}
+        live = j.get("live") or {}
+        if status != 200 or not live.get("id"):
+            raise RuntimeError(f"Vidu 建会话失败: {j.get('reason') or j.get('message') or j.get('code') or status}")
+        self.live_id = str(live["id"])
+        m = j.get("managed_rtc") or {}
+        self.viewer = {"token": m.get("token") or "", "user_id": m.get("user_id") or "", "provider": m.get("provider") or "artc"}
+        log.info("Vidu 会话已建: %s", self.live_id)
+
+    async def connect(self) -> None:
+        import websockets
+
+        try:
+            self.ws = await websockets.connect(self._ws_url(self.conn_id), additional_headers=self._auth(),
+                                               max_size=17_000_000, open_timeout=20, close_timeout=2)
+        except Exception:
+            await self.reap()                            # 建好了却连不上: 不挂掉的话它会一直计费
+            raise
+        await self.ws.send(self._frame(V_CONN_INIT, {"conn_init": {"version": 1}}))
+        self.task = asyncio.create_task(self._read())
+
+    async def _read(self) -> None:
+        try:
+            async for raw in self.ws:
+                if isinstance(raw, bytes):
+                    continue
+                m = json.loads(raw)
+                t, pl = m.get("type"), m.get("payload") or {}
+                if t == V_INIT_ACK:
+                    ack = pl.get("conn_init_ack") or {}
+                    if ack.get("success"):
+                        log.info("Vidu 渲染就绪: %s", self.live_id)
+                        self.ready.set()
+                    elif ack.get("error_code") == "NOT_READY":      # 还在准备: 隔 2 秒重发 conn_init, 不要重连
+                        await asyncio.sleep(2)
+                        await self.ws.send(self._frame(V_CONN_INIT, {"conn_init": {"version": 1}}))
+                    else:
+                        self.ended = str(ack.get("error_code") or "init_failed")
+                        break
+                elif t == V_FORCE_HANGUP:
+                    self.ended = str((pl.get("hangup") or {}).get("hangup_reason") or "hangup")
+                    self.remote_hangup = True
+                    break
+        except Exception as e:  # noqa: BLE001
+            log.info("Vidu 连接结束: %s", type(e).__name__)
+        self.ended = self.ended or "closed"
+        log.info("Vidu 会话结束: %s (%s)", self.live_id, self.ended)
+        self.ready.set()                                 # 叫醒还在等就绪的人, 让它看 ended
+
+    async def _send(self, data) -> bool:
+        if self.ws is None or self.ended:
+            return False
+        try:
+            await asyncio.wait_for(self.ws.send(data), timeout=10)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def feed(self, pcm: bytes) -> None:
+        """大模型的声音 → Vidu。就绪前发的会被对方丢掉, 所以不发。"""
+        if not self.ready.is_set() or self.ended:
+            return
+        self.buf += pcm
+        while len(self.buf) >= V_FRAME:
+            chunk, self.buf = self.buf[:V_FRAME], self.buf[V_FRAME:]
+            if await self._send(chunk):
+                self.sent_bytes += len(chunk)
+
+    async def flush(self, text: str = "") -> None:
+        """一句说完: 把零头发掉; 把她说的字发过去 (平台据此配动作)。"""
+        if self.buf and await self._send(self.buf):
+            self.sent_bytes += len(self.buf)
+        self.buf = b""
+        if text.strip():
+            now = int(time.time() * 1000)
+            await self._send(self._frame(V_OUTPUT_TEXT, {"text_msg": {"msg_id": f"m{now}", "content": text[:2000], "timestamp": now}}))
+
+    async def close(self, reason: str = "client_hangup") -> None:
+        """挂断。先发 type=5 再关连接; 连接已经没了就另开一条去挂。"""
+        if self._closing or not self.live_id:
+            return
+        self._closing = True
+        sent = False
+        if self.ws is not None and not self.ended:
+            sent = await self._send(self._frame(V_HANGUP, {"hangup": {"hangup_reason": reason}}))
+        if self.ws is not None:
+            with contextlib.suppress(Exception):
+                await self.ws.close()
+        if self.task:
+            self.task.cancel()
+        if not sent and not self.remote_hangup and not self.reaped:
+            await self.reap()
+        log.info("Vidu 会话收尾: %s (%s, 送出声音 %.1f 秒)", self.live_id, "对方先结束" if self.remote_hangup else "已挂断", self.sent_bytes / IN_BPS)
+
+    async def reap(self) -> None:
+        """另开一条 WebSocket 只为发挂断 (一场只允许一条连接, 原来那条还占着时会被拒, 这时由原来那条去挂)。"""
+        import websockets
+
+        for _ in range(3):
+            try:
+                async with websockets.connect(self._ws_url("reap-" + secrets.token_hex(3)), additional_headers=self._auth(),
+                                              open_timeout=15, close_timeout=2) as ws:
+                    await ws.send(json.dumps({"type": V_HANGUP, "live_id": self.live_id, "conn_id": "reap", "seq_id": 1,
+                                              "payload": {"hangup": {"hangup_reason": "user_end"}}}))
+                    log.info("Vidu 会话已另开连接挂断: %s", self.live_id)
+                    self.reaped = True
+                    return
+            except Exception as e:  # noqa: BLE001
+                log.warning("挂断 Vidu 会话失败, 重试: %s", type(e).__name__)
+                await asyncio.sleep(2)
+        log.error("Vidu 会话 %s 没挂掉, 请到 Vidu 控制台确认 (它会一直计费到对方超时)", self.live_id)
+
+
 # ── 显卡机 (worker.py 主动连上来) ──────────────────────────────────────────────
 
 
@@ -184,8 +370,13 @@ class Worker:
 
 
 class Room:
-    def __init__(self, app, *, image: bytes, name: str, who: str, voice: str, rtmp: list[str], max_s: int, prompt: str):
+    def __init__(self, app, *, image: bytes, name: str, who: str, voice: str, rtmp: list[str], max_s: int, prompt: str,
+                 renderer: str = "gpu"):
         self.app, self.image, self.name, self.voice, self.rtmp, self.max_s, self.prompt = app, image, name, voice, rtmp, max_s, prompt
+        self.renderer = renderer                                    # gpu = 自建显卡 / vidu = Vidu 云端
+        self.cloud: ViduCloud | None = None
+        self.lag = LAG_S if renderer == "gpu" else 0.3              # 云端边收边画, 不用等整句
+        self.t0 = time.time()                                       # Vidu 从建会话起就计费: 时长上限从这里算
         self.persona = PERSONA.format(name=name, who=who.strip())
         self.sid = "s-" + secrets.token_urlsafe(8)
         self.key = secrets.token_urlsafe(18)                       # 读公屏脚本上报用, 停播就作废
@@ -211,6 +402,14 @@ class Room:
         return self.app["s"].worker
 
     async def send(self, data) -> None:
+        """声音 (bytes) 和指令 ({"type": "flush"} …) 发给出画面的那一方。"""
+        if self.renderer == "vidu":
+            if self.cloud is not None:
+                if isinstance(data, (bytes, bytearray)):
+                    await self.cloud.feed(bytes(data))
+                elif data.get("type") == "flush":
+                    await self.cloud.flush(data.get("text") or "")
+            return
         w = self.worker
         if w is not None:
             with contextlib.suppress(Exception):
@@ -218,6 +417,22 @@ class Room:
 
     # 开播 / 停播
     async def start(self) -> None:
+        if self.renderer == "vidu":
+            await self._start_vidu()
+        else:
+            await self._start_gpu()
+        self.brain = Brain(self.voice, self.persona, self._audio, self._text, self._done)
+        try:
+            await self.brain.connect()
+        except Exception as e:
+            await self.stop("brain_failed")
+            raise web.HTTPBadGateway(text=f"大模型连不上: {type(e).__name__}") from e
+        self.started = time.time()
+        self.tasks = [asyncio.create_task(self._loop()), asyncio.create_task(self._watch())]
+        who = "Vidu 云端" if self.renderer == "vidu" else f"显卡 {self.worker.name if self.worker else ''}"
+        self.note("sys", f"开播 · {self.name} · 嗓子 {self.voice} · {who} · {'直推' if self.rtmp else '只预览'}")
+
+    async def _start_gpu(self) -> None:
         if self.worker is None:
             raise web.HTTPServiceUnavailable(text="显卡机没连上 (worker.py 没在跑?)")
         await self.send({"type": "start", "session": self.sid, "image": base64.b64encode(self.image).decode(),
@@ -229,16 +444,25 @@ class Room:
             raise web.HTTPGatewayTimeout(text="显卡机 5 分钟没起好")
         if self.closed:
             raise web.HTTPBadGateway(text="显卡机起不来: " + self.why)
-        self.brain = Brain(self.voice, self.persona, self._audio, self._text, self._done)
+
+    async def _start_vidu(self) -> None:
+        if not env("VIDU_API_KEY"):
+            raise web.HTTPServiceUnavailable(text="没配 VIDU_API_KEY")
+        self.cloud = ViduCloud()
         try:
-            await self.brain.connect()
+            await self.cloud.create(self.image, self.persona, self.rtmp)
+            await self.cloud.connect()
+            await asyncio.wait_for(self.cloud.ready.wait(), timeout=max(5.0, min(90.0, self.max_s - (time.time() - self.t0))))
         except Exception as e:
-            await self.stop("brain_failed")
-            raise web.HTTPBadGateway(text=f"大模型连不上: {type(e).__name__}") from e
-        self.started = time.time()
-        self.tasks = [asyncio.create_task(self._loop()), asyncio.create_task(self._watch())]
-        self.note("sys", f"开播 · {self.name} · 嗓子 {self.voice} · 显卡 {self.worker.name if self.worker else ''} · "
-                         f"{'直推' if self.rtmp else '只预览'}")
+            await self.stop("vidu_failed")
+            if isinstance(e, asyncio.TimeoutError):
+                if not self.cloud.live_id:      # 建会话的请求本身超时: 没拿到会话号, 也就没法挂 (平台那边多半没建成)
+                    raise web.HTTPGatewayTimeout(text="Vidu 建会话超时, 稍后再试") from e
+                raise web.HTTPGatewayTimeout(text="Vidu 没在时限内起好, 已挂断") from e
+            raise web.HTTPBadGateway(text=str(e)[:200] if isinstance(e, RuntimeError) else f"连不上 Vidu: {type(e).__name__}") from e
+        if self.cloud.ended:
+            await self.stop("vidu_" + self.cloud.ended)
+            raise web.HTTPBadGateway(text="Vidu 会话结束了: " + self.cloud.ended)
 
     async def stop(self, why: str) -> None:
         if self.closed:
@@ -250,7 +474,10 @@ class Room:
                 t.cancel()
         if self.brain is not None:
             await self.brain.close()
-        await self.send({"type": "stop", "session": self.sid})
+        if self.cloud is not None:
+            await self.cloud.close()                 # ⚠️ Vidu 按秒计费: 一定要挂断
+        elif self.renderer == "gpu":
+            await self.send({"type": "stop", "session": self.sid})
         self.note("sys", f"停播 ({why})")
         for q in list(self.viewers):
             with contextlib.suppress(asyncio.QueueFull):
@@ -258,9 +485,11 @@ class Room:
 
     async def _watch(self) -> None:
         while not self.closed:
-            await asyncio.sleep(5)
-            if time.time() - self.started >= self.max_s:
+            await asyncio.sleep(1)
+            if time.time() - (self.t0 if self.renderer == "vidu" else self.started) >= self.max_s:
                 await self.stop("time_up")
+            elif self.cloud is not None and self.cloud.ended:
+                await self.stop("vidu_" + self.cloud.ended)
 
     # 大模型出的声音 → 显卡机
     async def _audio(self, pcm: bytes) -> None:
@@ -273,7 +502,7 @@ class Room:
         self.txt += delta
 
     async def _done(self) -> None:
-        await self.send({"type": "flush"})
+        await self.send({"type": "flush", "text": self.txt})
         if self.txt:
             self.note("her", self.txt)
         self.done.set()
@@ -288,7 +517,7 @@ class Room:
             await asyncio.wait_for(self.done.wait(), timeout=60)
         # 大模型出声比实时快, 显卡按实时播, 还要等整句才开始画: 等她在画面里说完再做下一件事
         left = self.pcm / IN_BPS - (time.time() - self.first_audio if self.first_audio else 0)
-        await asyncio.sleep(max(0.0, min(left, 60.0)) + 0.4 + LAG_S)
+        await asyncio.sleep(max(0.0, min(left, 60.0)) + 0.4 + self.lag)
 
     async def sing(self, title: str) -> None:
         data = self.app["s"].songs.get(title)
@@ -307,7 +536,7 @@ class Room:
             await self.send({"type": "flush"})
         finally:
             self.singing = ""
-        await asyncio.sleep(LAG_S + 1)
+        await asyncio.sleep(self.lag + 1)
 
     # 一轮: 攒下来的事件 → 给大模型的一段话
     def plan(self, events: list[dict]) -> tuple[str, str]:
@@ -407,8 +636,10 @@ class Room:
             self.preview = b
 
     def state(self) -> dict:
+        since = self.t0 if self.renderer == "vidu" else self.started
         return {"on": not self.closed, "name": self.name, "voice": self.voice, "why": self.why, "pushing": bool(self.rtmp),
-                "left_s": max(0, int(self.max_s - (time.time() - self.started))) if self.started and not self.closed else 0,
+                "renderer": self.renderer, "viewer": self.cloud.viewer if self.cloud is not None and not self.closed else {},
+                "left_s": max(0, int(self.max_s - (time.time() - since))) if self.started and not self.closed else 0,
                 "singing": self.singing, "queued": self.queue.qsize(), "gpu": self.stat, "log": self.log[-40:]}
 
 
@@ -451,7 +682,8 @@ async def login(request: web.Request):
 async def state(request: web.Request):
     app, r = request.app, request.app["s"].room
     w = app["s"].worker
-    return web.json_response({"worker": {"online": w is not None, "name": w.name if w else ""},
+    return web.json_response({"worker": {"online": w is not None, "name": w.name if w else "", "enabled": bool(env("AVATAR_SECRET"))},
+                              "vidu": bool(env("VIDU_API_KEY")),
                               "room": r.state() if r is not None else {"on": False},
                               "ingest_key": r.key if r is not None and not r.closed else "",
                               "voices": VOICES, "songs": sorted(app["s"].songs)})
@@ -473,9 +705,13 @@ async def start(request: web.Request):
     if rtmp and not _RTMP.fullmatch(rtmp):
         raise web.HTTPBadRequest(text="推流地址要 rtmp:// 开头 (服务器地址 + 串流密钥拼成一条)")
     minutes = min(240, max(1, int(str(form.get("minutes") or "30") or 30)))
+    max_s = min(minutes * 60, int(env("STUDIO_MAX_SECONDS") or 4 * 3600))
+    renderer = str(form.get("renderer") or ("vidu" if env("VIDU_API_KEY") and app["s"].worker is None else "gpu"))
+    if renderer not in ("gpu", "vidu"):
+        raise web.HTTPBadRequest(text="renderer 只能是 gpu 或 vidu")
     room = Room(app, image=image, name=str(form.get("name") or "小主播")[:20], who=str(form.get("who") or "")[:2000],
-                voice=str(form.get("voice") or "Serena")[:40], rtmp=[rtmp] if rtmp else [], max_s=minutes * 60,
-                prompt=str(form.get("prompt") or "")[:2000])
+                voice=str(form.get("voice") or "Serena")[:40], rtmp=[rtmp] if rtmp else [], max_s=max_s,
+                prompt=str(form.get("prompt") or "")[:2000], renderer=renderer)
     app["s"].room = room
     try:
         await room.start()
@@ -595,12 +831,22 @@ class State:
         self.songs: dict[str, bytes] = load_songs()
 
 
+async def on_shutdown(app) -> None:
+    """进程退出 (Ctrl-C) 时把还在播的那一场停掉 —— Vidu 云端按秒计费, 不挂断会一直扣。"""
+    r = live_room(app)
+    if r is not None:
+        await r.stop("shutdown")
+
+
 def make_app() -> web.Application:
-    for k in ("STUDIO_TOKEN", "AVATAR_SECRET", "REALTIME_API_KEY"):
+    for k in ("STUDIO_TOKEN", "REALTIME_API_KEY"):
         if not env(k):
             raise SystemExit(f"要配环境变量 {k} (见 studio.py 开头)")
+    if not env("AVATAR_SECRET") and not env("VIDU_API_KEY"):
+        raise SystemExit("AVATAR_SECRET (自建显卡) 和 VIDU_API_KEY (Vidu 云端) 至少配一个")
     app = web.Application(client_max_size=16 << 20)
     app["s"] = State()
+    app.on_shutdown.append(on_shutdown)
     app.router.add_get("/", page)
     app.router.add_post("/api/login", login)
     app.router.add_get("/api/state", state)

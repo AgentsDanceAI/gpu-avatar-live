@@ -62,10 +62,12 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 - **一份画面，三路输出**：RTMP 推直播平台；分片 MP4 回传网页，用 MediaSource 直接播，比直播画面晚约 1 秒；每秒 4 张 JPEG 预览给不支持 MediaSource 的浏览器兜底。
 - **换场不卡死**：引擎在独立的进程组里跑，停播时连子进程一起结束；收尾的每一步都有超时，开播、停播不会堵住消息接收。
 - **自带开播台**：大模型直接出声音，能接弹幕、谢礼物、点歌、没人说话时自己找话；附带读抖音公屏的浏览器脚本。
+- **没有显卡也能播**：开播台可以改用 Vidu 云端（实时交互数字人组件版）出画面，平台托管的房间直推抖音。按秒计费，所以停播、到点、进程退出都会先挂断。
 - **合规角标**：画面右下角默认带「AI 生成 · Powered by Vidu S3」。
 
 ## 📰 最新动态
 
+- **2026-12-15** **开播台接入 Vidu 云端**：「谁出画面」可以选 Vidu 实时交互数字人组件版，没有显卡也能开播，详见 [接入 Vidu 云端](#️-接入-vidu-云端)。
 - **2026-12-14** 🎉 **首次开源**：显卡机推流程序 `worker.py`、命令行示例 `demo_server.py`、网页开播台 `studio/`。同一天合进两项改进：句中切段防卡顿；换场时引擎卡死的问题。
 
 ## 📊 实测
@@ -179,7 +181,14 @@ LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
 
 浏览器打开开播台，输入口令，上传形象图，点「开播」。显卡机大约 13 秒起好引擎，然后她会先跟大家打个招呼。
 
-> `STUDIO_TOKEN`、`AVATAR_SECRET`、`REALTIME_API_KEY` 缺任何一个，开播台都会拒绝启动。放到公网时，请挂在 HTTPS 反向代理（Caddy / Nginx）后面，worker 用 `wss://` 连。
+没有显卡机的话，开播台可以直接用 Vidu 云端出画面（见 [接入 Vidu 云端](#️-接入-vidu-云端)）：
+
+```bash
+STUDIO_TOKEN=网页登录口令 REALTIME_API_KEY=百炼的 Key VIDU_API_KEY=Vidu 开放平台的 Key \
+STUDIO_MAX_SECONDS=30 python studio/studio.py        # 先试 30 秒; 正式开播去掉这一项
+```
+
+> `STUDIO_TOKEN`、`REALTIME_API_KEY` 必填；`AVATAR_SECRET`（自建显卡）和 `VIDU_API_KEY`（Vidu 云端）至少配一个，缺了开播台会拒绝启动。放到公网时，请挂在 HTTPS 反向代理（Caddy / Nginx）后面，worker 用 `wss://` 连。
 
 遇到问题先看 [常见问题](#-常见问题)。
 
@@ -187,14 +196,37 @@ LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
 
 `studio/` 是一个 Python 单文件服务加两个静态页面，开播用到的环节都在里面：
 
+- **谁出画面**：自建显卡（worker.py）或 Vidu 云端，二选一。配了哪个就能选哪个。
 - **开播**：上传形象图，写名字和人设，选嗓子，填抖音推流地址，不填就只在网页里看，再点「开播」。每场最长 4 小时。
 - **大模型**：用 OpenAI Realtime 协议的语音模型直接出 24 kHz 的声音，不用另外接 TTS。默认接阿里百炼的 Qwen-Omni-Realtime；要接 OpenAI，设 `REALTIME_URL` 和 `REALTIME_OPENAI=1`。
 - **弹幕和礼物**：弹幕攒 4 秒一起回，一次最多回最近 4 条；收到礼物马上道谢；发「点歌 歌名」会唱 `SONGS_DIR` 里同名的歌；30 秒没人说话，她会自己找话聊。
 - **照着说**：你输入一句话，她原样念出来。
-- **网页直接看**：右边播的就是推出去的画面，24 fps，带声音，比推流晚约 1 秒。点「只留画面」，可以让直播伴侣抓这个窗口。
+- **网页直接看**：右边播的就是推出去的画面，24 fps，带声音，比推流晚约 1 秒。点「只留画面」，可以让直播伴侣抓这个窗口。选 Vidu 云端时，网页进平台托管的 RTC 房间看。
 - **读抖音公屏**：开播用的电脑上，Chrome 装 Tampermonkey 和 `studio/gongping_reader.user.js`（开播台页面上有安装链接）。打开自己的抖音直播间网页，在脚本菜单里点「填上报地址」，粘贴开播台给的地址就行。脚本只读页面上已经显示出来的公屏，不调抖音接口，不抓包，也不登录任何账号。
 
 > **抖音规范**：虚拟人直播需要真人实时驱动，还要标注 AI 生成。开播时请在抖音那边打开「内容由 AI 生成」。内置人设里已经写了「被问到就说自己是 AI 虚拟主播」。
+
+## ☁️ 接入 Vidu 云端
+
+没有显卡、或者想先试效果的话，开播台可以直接用 Vidu 开放平台的「实时交互数字人组件版」出画面。大模型、弹幕、礼物这些逻辑还在你自己的开播台里，Vidu 只负责把声音渲成会动嘴的人，再从平台托管的房间直推抖音。
+
+1. 在 [Vidu 开放平台](https://platform.vidu.cn) 创建 API Key，设成环境变量 `VIDU_API_KEY`；
+2. 开播台网页「谁出画面」选「Vidu 云端」，其余照常；
+3. 开播后，网页用阿里云 RTC 的网页 SDK 进平台托管的房间看画面，只收不发。
+
+| 做什么 | 接口 |
+|---|---|
+| 建一场 | `POST /live/s_avatar/component`：`model`（默认 `vidu-s3`）· `resolution`（默认 `720p`）· `image_uri`（形象图 data URI）· `persona` · `managed_rtc: {provider: artc}` · `rtmp_urls`（推流地址） |
+| 送声音 | `WSS /live/v1/external-lives/{id}/stream`：先发 `conn_init`（type=1），收到成功的回执（type=2）后，发 24 kHz 单声道 16 位 PCM 二进制帧，100 毫秒一包 |
+| 她说的字 | type=10，平台据此配动作 |
+| 挂断 | 我们发 type=5；对方挂断时收到 type=6 |
+
+**按秒计费，挂断要靠自己。** 组件版按秒计费（1 积分/秒），平台又没有 HTTP 挂断接口，只能在会话的 WebSocket 上发挂断。开播台为此加了几道保险：
+
+- 停播、到时长上限、进程退出（Ctrl-C）都会先发挂断；
+- 建好会话却连不上 WebSocket 时，另开一条连接把它挂掉；
+- 时长上限从建会话那一刻算起，试用时可以设 `STUDIO_MAX_SECONDS=30`；
+- 进程被强杀的话，WebSocket 断开后平台会自己收尾。
 
 ## ⚙️ 配置
 
@@ -213,8 +245,12 @@ LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `STUDIO_TOKEN` | 必填 | 网页登录口令 |
-| `AVATAR_SECRET` | 必填 | 和显卡机共用的报到密钥 |
 | `REALTIME_API_KEY` | 必填 | 百炼或 OpenAI 的 Key |
+| `AVATAR_SECRET` | 二选一 | 自建显卡：和显卡机共用的报到密钥 |
+| `VIDU_API_KEY` | 二选一 | Vidu 云端：Vidu 开放平台的 API Key |
+| `VIDU_API_URL` | `https://api.vidu.cn` | Vidu 接口地址（国内站） |
+| `VIDU_MODEL` / `VIDU_RESOLUTION` | `vidu-s3` / `720p` | Vidu 云端用的模型和清晰度 |
+| `STUDIO_MAX_SECONDS` | 空 | 每场最长多少秒，盖过网页上填的分钟数；Vidu 云端从建会话起算 |
 | `REALTIME_URL` | 百炼 `qwen3.8-omni-flash-realtime` | 任何 OpenAI Realtime 协议的地址 |
 | `REALTIME_OPENAI` | 空 | 设成 `1` 时带上 OpenAI 要的 `OpenAI-Beta` 请求头 |
 | `SONGS_DIR` | 空 | 点歌用的歌（wav / mp3 / m4a / flac / ogg），文件名就是歌名 |
@@ -242,6 +278,7 @@ LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
 
 - **worker.py** 只认一套很小的协议（见下）：收形象图和 PCM，回分片 MP4、预览和状态。它不关心声音是谁生成的。
 - **studio.py** 是这套协议的一种用法：大模型负责说什么，它负责把声音喂给显卡机、把画面转给网页。接自己的服务端时，照 `demo_server.py`（约 130 行）写一份就行。
+- **Vidu 云端**走同一套「声音进、画面出」的思路：开播台把同一份 24k PCM 交给 Vidu 组件版，画面由平台渲染、推流。
 - **大模型的 Key 只放在开播台**。显卡机上只有一个报到密钥，租来的机器上不放任何别的 Key。
 
 ## 📡 协议
@@ -315,13 +352,14 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 - **网页只有一秒几张的截图，没有视频**：浏览器不支持 MediaSource，比如较老的 iOS Safari，会自动退回预览图。换桌面版 Chrome / Edge 看。
 - **二次元形象出来变成真人**：引擎默认按写实直播风格出，要在 `--prompt`（开播台里是「外观描述」）写明画风，比如 `2D cel-shaded anime style`。
 - **推流失败**：`stat` 里的 `rtmp_errors` 会一直涨。多半是推流地址填错或已经失效，回直播平台重新复制一份。
+- **Vidu 云端报「建会话超时」**：平台偶尔会卡在建会话这一步，这时还没拿到会话号、也没开始渲染，过一会儿再试就行。
 
 ## 🛡️ 安全须知
 
-- 开播台缺 `STUDIO_TOKEN` 或 `AVATAR_SECRET` 会拒绝启动；口令和密钥都用足够长的随机字符串，别提交进仓库。
+- 开播台缺 `STUDIO_TOKEN`、或者 `AVATAR_SECRET` 和 `VIDU_API_KEY` 一个都没配，会拒绝启动；口令和密钥都用足够长的随机字符串，别提交进仓库。
 - 开播台放公网时挂在 HTTPS 反向代理后面，worker 用 `wss://` 连。
 - 推流地址等于直播间的钥匙，别截图外发，日志里也别打出来。
-- 显卡机上只放 `AVATAR_SECRET`，大模型的 Key 只放在开播台。
+- 显卡机上只放 `AVATAR_SECRET`；大模型和 Vidu 的 Key 只放在开播台，网页只拿到看房间用的一次性凭证。
 - 读公屏脚本只读页面上已经显示出来的内容，不调抖音接口，也不碰账号。
 
 ## ⚖️ 许可与合规
