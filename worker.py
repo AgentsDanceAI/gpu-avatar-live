@@ -37,6 +37,8 @@
 声音怎么切: 引擎一次吃一个 1–12 秒 (0.5 秒一档) 的音频文件, 整段先过主干再一窗一窗出画面, 所以不能边收边画。
   · 服务器发 flush (一句说完) 或 1.2 秒没新声音 = 这句完了, 整句交给引擎, 只有这一段末尾补静音;
   · 句子中间要切 (攒到 8 秒 / 屏上快播空 / 空着等了 2.5 秒) 只切在 0.5 秒整数倍里最安静的点, 不补静音 (补了就是说到一半停一下);
+  · H3 换一种切法 (每段请求有约 1.5 秒首帧开销, 只快 1.15 倍, 碎段追不上): 引擎在画时不切, 一空下来把攒着的一次取走,
+    一段最长 16 秒。模拟 H3 速度、声音按 2 倍实时进来: 25 秒一句只被拉长 0.8–1.8 秒 (按 S3 的切法是 3.2 秒)。
   · 屏上还能放多久 = 已排上的 + 正在画的 − 还要画多久; 不够下一段出第一窗就先画攒到的, 不让画面停住干等。
   说话和待机之间、段与段之间都做 5 帧交叉淡化; 待机画面 = 开场时用两个种子各生成 3 秒安静片段, 首尾淡化接成一圈。
   实测 (RTX PRO 6000): 声音按 2 倍实时进来, 8 秒 + 30 秒两句只停住 1 帧; 按 1 倍实时进来也只停住 1 帧 (切得更碎)。
@@ -105,12 +107,10 @@ IDLE_S = 3.0
 # 切段 (早先的版本攒满 3 / 6 秒就硬切, 切在句子中间还补静音到 0.5 秒整数倍 ——
 # 一句话说到一半停一下; 声音进来得慢时第二段还没攒够第一段就播完了, 画面停住干等)。现在:
 #   · 一句话说完 (服务器发 flush) 或 1.2 秒没新声音 = 这句完了, 整句交给引擎, 只有这一段末尾补静音;
-#   · 句子中间要切 (攒到 MAX_SEG_S, 或屏上快播空了) 只切在 0.5 秒整数倍、挑最安静的那个点, 不补静音;
+#   · 句子中间要切 (攒到一段的上限, 或屏上快播空了) 只切在 0.5 秒整数倍、挑最安静的那个点, 不补静音;
 #   · 屏上快播空了 (已排上的 + 正在画的, 减去下一段出第一窗要的时间, 不到 SAFETY_S) 就把攒到的先画, 不让画面停住。
 GAP_FLUSH_S = 1.2
-MAX_SEG_S = 8.0                      # 一段最长 8 秒 (引擎上限 12); 段越长接缝越少
-MIN_SEG_S = 1.5                      # 快播空时至少攒 1.5 秒再切 (太短的段接缝太密)
-IDLE_START_S = 2.5                   # 屏上空着、声音进来得慢: 等了 2.5 秒这句还没完就先画攒到的
+# 一段最长 / 快播空时最少攒多少 / 屏上空着等多久先画: 按引擎分, 见 EngineSpec.max_seg_s 等
 SAFETY_S = 0.5
 PREVIEW_EVERY = 6                    # 每 6 帧发一张预览 (每秒 4 张)
 PREVIEW_W = 360
@@ -172,6 +172,25 @@ class EngineSpec:
     def speed(self) -> float:
         """引擎出帧是实时的几倍, 留了余量。RTX PRO 6000 上 384×576 放大 2 倍: S3 约 2 倍; H3 约 1.15 倍。"""
         return 1.1 if self.kind == "h3" else 1.8
+
+    # 切段 (说明见文件头「声音怎么切」)。S3 比实时快约 2 倍, 碎一点也追得上; H3 每段请求都有约 1.5 秒的首帧开销, 又只快 1.15 倍,
+    # 段切碎了就追不上 (粗算一段要 11 秒以上才抵得掉开销), 所以 H3 尽量整句交、长段交: 它是流式出的, 不受 S3 那个 12 秒上限。
+    @property
+    def max_seg_s(self) -> float:      # 一段最长多少秒 (攒到就切)
+        return 16.0 if self.kind == "h3" else 8.0
+
+    @property
+    def min_seg_s(self) -> float:      # 屏上快播空时, 至少攒多少秒才切
+        return 6.0 if self.kind == "h3" else 1.5
+
+    @property
+    def idle_start_s(self) -> float:   # 屏上空着、这句还没说完: 等多久就先画攒到的
+        return 2.5
+
+    @property
+    def pull(self) -> bool:
+        """H3 用「引擎空了再取」: 引擎在画时不切, 一空下来把攒着的一次取走 (段越少, 首帧开销越少)。S3 照旧按屏上余量提前切。"""
+        return self.kind == "h3"
 
     def first_window_s(self, seconds: float) -> float:
         """一段声音交给引擎后多久出第一窗。S3 整段先过主干 (约 0.17 秒/秒) 再出画面; H3 按 17 帧一块流式出, 跟段长关系不大,
@@ -642,6 +661,7 @@ class Session:
         self.seg_no = 0
         self.pending_s = 0.0                 # 已交给引擎、还没排上时间线的秒数
         self.utt_t0 = 0.0                    # 这一句第一包声音进来的时间
+        self.sent_end = 0                    # H3: 攒着的声音里, 上一句在第几个字节说完 (0 = 还没说完)
         self.started = time.time()
         self.max_s = HARD_MAX_S
         self.next_motion: tuple[str, float] | None = None   # (英文动作描述, 什么时候点的) —— 用在下一段上, 15 秒没用上就作废
@@ -693,7 +713,7 @@ class Session:
                 self.utt_t0 = time.monotonic()
             self.pcm += pcm
             self.last_pcm = time.monotonic()
-            self._maybe_cut()
+            self._pull() if self.engine.spec.pull else self._maybe_cut()
 
     def _runway_s(self) -> float:
         """屏上还能连着放多久 —— 已排上时间线的 + 已交给引擎还没排上的, 减去这些还要画多久。"""
@@ -702,14 +722,15 @@ class Session:
 
     def _maybe_cut(self) -> None:
         buf = len(self.pcm) / IN_BPS
-        if buf >= MAX_SEG_S:
-            self._cut(MAX_SEG_S, "max")
+        sp = self.engine.spec
+        if buf >= sp.max_seg_s:
+            self._cut(sp.max_seg_s, "max")
             return
         runway = self._runway_s()
         need = self.engine.spec.first_window_s(buf) + SAFETY_S   # 这段交出去到出第一窗大约要多久
-        if runway > 0.05 and buf >= MIN_SEG_S and runway < need:
+        if runway > 0.05 and buf >= sp.min_seg_s and runway < need:
             self._cut(buf, "starve")                    # 屏上快播空了: 先画攒到的
-        elif runway <= 0.05 and buf >= 1.0 and time.monotonic() - self.utt_t0 >= IDLE_START_S:
+        elif runway <= 0.05 and buf >= 1.0 and time.monotonic() - self.utt_t0 >= sp.idle_start_s:
             self._cut(buf, "slow")                      # 屏上空着、声音来得慢: 别让人干等
 
     def _cut(self, max_s: float, why: str) -> None:
@@ -727,12 +748,19 @@ class Session:
                 best, best_e = c, e
         data = bytes(self.pcm[:best])
         del self.pcm[:best]
+        if self.sent_end:
+            self.sent_end = max(0, self.sent_end - best)
         self._submit(data, pad=False, why=why)
         if self.pcm:
             self.utt_t0 = time.monotonic()
 
     def flush(self) -> None:
-        """这句说完了: 剩下的整段交出去 (末尾补静音到 0.5 秒整数倍)。"""
+        """这句说完了: 剩下的整段交出去 (末尾补静音到 0.5 秒整数倍)。H3: 只记下句尾, 等引擎空了再取。"""
+        if self.engine.spec.pull:
+            if self.pcm:
+                self.sent_end = len(self.pcm)
+                self._pull()
+            return
         if self.pcm:
             data, self.pcm = bytes(self.pcm), bytearray()
             self._submit(data, pad=True, why="end")
@@ -764,8 +792,40 @@ class Session:
             log.info("动作片段 %.1f 秒: %s", secs, text[:40])
             self.segs.put_nowait((None, secs, self._take_motion()))
 
+    def _pull(self) -> None:
+        """H3 的切法: 引擎在画就不切; 空下来以后 ——
+        · 攒着的里面有说完的一句: 交到句尾 (补静音), 下一句已经进来的留着;
+        · 攒到一段的上限: 先切一段;
+        · 屏上还在放上一段: 快放完 (不够下一段出第一窗) 才把攒到的全拿走, 不然再多攒一点;
+        · 屏上空着: 等了 idle_start_s 这句还没完, 就先画攒到的。"""
+        if not self.pcm or self.speaking or not self.segs.empty():
+            return
+        sp = self.engine.spec
+        buf = len(self.pcm) / IN_BPS
+        if self.sent_end:
+            if self.sent_end <= int(sp.max_seg_s * IN_BPS):
+                data = bytes(self.pcm[:self.sent_end])
+                del self.pcm[:self.sent_end]
+                self.sent_end = 0
+                self._submit(data, pad=True, why="end")
+                if self.pcm:
+                    self.utt_t0 = time.monotonic()
+            else:
+                self._cut(sp.max_seg_s, "max")
+            return
+        if buf >= sp.max_seg_s:
+            self._cut(sp.max_seg_s, "max")
+            return
+        runway = self._runway_s()
+        if runway > 0.05:
+            if buf >= 1.0 and runway <= sp.first_window_s(buf) + SAFETY_S + 0.5:
+                self._cut(buf, "pull")
+        elif buf >= 1.0 and time.monotonic() - self.utt_t0 >= sp.idle_start_s:
+            self._cut(buf, "slow")
+
     def interrupt(self) -> None:
         self.pcm = bytearray()
+        self.sent_end = 0
         while not self.segs.empty():
             self.segs.get_nowait()
         self.pending_s = 0.0
@@ -780,6 +840,8 @@ class Session:
                 continue
             if time.monotonic() - self.last_pcm >= GAP_FLUSH_S:
                 self.flush()
+            elif self.engine.spec.pull:
+                self._pull()                             # H3: 引擎一空就看要不要取
             else:
                 self._maybe_cut()                        # 没有新声音进来时屏上照样在播, 也要看会不会播空
 
@@ -812,6 +874,8 @@ class Session:
             finally:
                 self.speaking = False
                 self.pending_s = max(0.0, self.pending_s - left[0])
+            if self.engine.spec.pull:
+                self._pull()                             # 引擎刚空下来: 马上取, 别等下一个 0.1 秒
 
     async def _clock(self) -> None:
         assert self.tl is not None
