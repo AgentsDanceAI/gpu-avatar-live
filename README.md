@@ -113,7 +113,7 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 | 416×640 | 2× | 832×1280 | fast8 | 30.0 fps | 0.99 | 1.7 秒 |
 | 448×672 | 2× | 896×1344 | fast8 | 27.0 fps | 0.89 | 1.9 秒 |
 
-同尺寸（768×1152）下，Vidu S3 约 49 fps、首帧约 2.3 秒；H3 约 35 fps、首帧约 1.5 秒。**要清晰度和余量选 S3，要开口快、脸更像原照片选 H3**；H3 想直播不卡，输出别超过 960×1280。显存占用约 24 GiB。
+同尺寸（768×1152）下，Vidu S3 约 49 fps，H3 约 35 fps。首帧：locavatar 公开的 RTX 5090 数据里 S3 是 2.3 秒、H3 是 1.25 秒；我们在 RTX PRO 6000 上测到 H3 是 1.4–1.9 秒。**要清晰度和余量选 S3，要开口快、脸更像原照片选 H3**；H3 想直播不卡，输出别超过 960×1280。显存占用约 24 GiB。
 
 <p align="center">
   <img src="img/08-s3-vs-h3.jpg" alt="同一张形象图：左 Vidu S3，右 SenseNova-Realita H3，都是 768×1152" width="70%">
@@ -411,7 +411,7 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 
 ## ❓ 常见问题
 
-- **S3 和 H3 选哪个**：要高清、要余量选 S3（768×1152 约 49 fps，960×1600 也能实时）；要开口快、脸更像原照片选 H3（首帧约 1.5 秒，但 768×1152 只有 35 fps，输出别超过 960×1280）。两个的许可都不覆盖美国、英国、欧盟、韩国。
+- **S3 和 H3 选哪个**：要高清、要余量选 S3（768×1152 约 49 fps，960×1600 也能实时）；要开口快、脸更像原照片选 H3（首帧比 S3 快约 1 秒，但 768×1152 只有 35 fps，输出别超过 960×1280）。两个的许可都不覆盖美国、英国、欧盟、韩国。
 - **编译报 `cvt.rn.satfinite.e2m1x2 not supported on sm_120`**：`CMAKE_CUDA_ARCHITECTURES` 写 `120a`，不能写 `120`。
 - **编译 H3 报 `CMake 3.25 or higher is required`**：系统自带的 cmake 太旧，`pip install cmake ninja` 后用 pip 装的那个。
 - **H3 报 `'Tokenizer' object has no attribute 'token_to_id'`**：`pip install "tokenizers==0.22.2"`，1.0 改了接口。

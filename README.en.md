@@ -113,7 +113,7 @@ Driven through the same live-worker protocol the worker uses: RTX PRO 6000, one 
 | 416×640 | 2× | 832×1280 | fast8 | 30.0 fps | 0.99 | 1.7 s |
 | 448×672 | 2× | 896×1344 | fast8 | 27.0 fps | 0.89 | 1.9 s |
 
-At the same 768×1152, Vidu S3 runs at about 49 fps with a first frame in about 2.3 s; H3 runs at about 35 fps with a first frame in about 1.5 s. **Pick S3 for resolution and headroom; pick H3 for a faster first frame and a face closer to the source photo.** For a stutter-free H3 stream, stay at or below 960×1280 output. H3 uses about 24 GiB of VRAM.
+At the same 768×1152, Vidu S3 runs at about 49 fps and H3 at about 35 fps. First frame: locavatar's published RTX 5090 numbers are 2.3 s for S3 and 1.25 s for H3; we measured 1.4–1.9 s for H3 on the RTX PRO 6000. **Pick S3 for resolution and headroom; pick H3 for a faster first frame and a face closer to the source photo.** For a stutter-free H3 stream, stay at or below 960×1280 output. H3 uses about 24 GiB of VRAM.
 
 <p align="center">
   <img src="img/08-s3-vs-h3.jpg" alt="Same portrait: Vidu S3 on the left, SenseNova-Realita H3 on the right, both 768×1152" width="70%">
@@ -409,7 +409,7 @@ The engine runs in its own process group and is stopped as a group, waiting at m
 
 ## ❓ FAQ
 
-- **S3 or H3?** For resolution and headroom, S3 (about 49 fps at 768×1152; 960×1600 still runs in real time). For a faster first frame and a face closer to the source photo, H3 (first frame about 1.5 s, but 35 fps at 768×1152; keep output at or below 960×1280). Neither license covers the US, UK, EU or South Korea.
+- **S3 or H3?** For resolution and headroom, S3 (about 49 fps at 768×1152; 960×1600 still runs in real time). For a faster first frame and a face closer to the source photo, H3 (first frame about 1 s sooner than S3, but 35 fps at 768×1152; keep output at or below 960×1280). Neither license covers the US, UK, EU or South Korea.
 - **Build fails with `cvt.rn.satfinite.e2m1x2 not supported on sm_120`**: set `CMAKE_CUDA_ARCHITECTURES` to `120a`, not `120`.
 - **H3 build fails with `CMake 3.25 or higher is required`**: the system cmake is too old; `pip install cmake ninja` and use that one.
 - **H3 fails with `'Tokenizer' object has no attribute 'token_to_id'`**: `pip install "tokenizers==0.22.2"`; 1.0 changed the API.
