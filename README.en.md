@@ -57,7 +57,7 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 
 - **One GPU, real time.** 768×1280 at **45 fps** on an RTX PRO 6000 in NVFP4 mode; a live stream needs 24.
 - **Two local models, one env var.** Vidu S3 Avatar Mini (default, fastest) or SenseNova-Realita H3 (faster first frame, closer to the source photo): set `LOCAVATAR_ENGINE=h3` and nothing else changes.
-- **Actions on demand (H3).** Press "wave", "heart", "thank"… in the studio, or type your own; the avatar greets with a wave and thanks gifts with a heart automatically.
+- **Actions on demand (H3, experimental).** Press "wave", "heart", "thank"… in the studio, or type your own, and the motion prompt goes to H3; she greets with a wave and thanks gifts with a heart automatically. In our RTX PRO 6000 test the gestures were not clearly visible in sampled frames, so the model may not follow them.
 - **The GPU box dials out.** No inbound port and no public IP needed, and it reconnects on its own. Many GPU clouds put extra checks on inbound ports (AutoDL, for example, requires real-name verification for custom services).
 - **No stutter.** Whole sentences go to the engine in one piece. When a cut inside a sentence is unavoidable, it lands on the quietest point among 0.5 s boundaries, and rendering starts early based on how much picture is still queued. In testing, 38 s of continuous speech held a single frame once.
 - **No seams.** While nobody talks, an idle loop plays (two quiet 3 s clips joined end to end). Talking ↔ idle and clip ↔ clip transitions use a 5-frame crossfade.
@@ -69,7 +69,9 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 
 ## 📰 News
 
-- **2026-12-17** **Actions in the studio**: with H3, the studio gets a row of action buttons plus a free-text action. While she talks the action applies to the next sentence; otherwise she performs it in a short 3 s clip.
+- **2026-12-17** **Large base sizes no longer stall**: the worker estimates engine speed from the base size and, for S3, cuts speech by the speed it measures once live (a 480×800 base is only 1.12× real time on an RTX 5090; the old fixed 1.8× from 384×576 froze the picture mid-speech). The push bitrate scales with frame size, and the studio takes `STUDIO_SIZE`.
+- **2026-12-17** **H3 runs live on a real card**: RTX PRO 6000 at 768×1152, 24 fps with 0 held and 0 dropped frames, 18–26 s from start to first words, about 4.5 s from first audio to lips moving. H3 now takes speech when the engine frees up; a 25 s sentence fed at 1× real time ran only 0.8 s long.
+- **2026-12-17** **Actions in the studio (experimental)**: with H3, the studio gets a row of action buttons plus a free-text action; while she talks the action applies to the next sentence, otherwise a 3 s clip is rendered. Gestures were not clearly visible in our test frames yet.
 - **2026-12-17** **SenseNova-Realita (H3) support**: set `LOCAVATAR_ENGINE=h3` to render with H3; 768×1152 runs at 35 fps on an RTX PRO 6000 with a first frame in about 1.5 s. See [Switch to SenseNova-Realita (H3)](#5-switch-to-sensenova-realita-h3).
 - **2026-12-15** **Vidu cloud renderer**: the studio can now render with Vidu's real-time avatar component, no GPU required. See [Vidu cloud renderer](#️-vidu-cloud-renderer).
 - **2026-12-14** 🎉 **First open-source release**: GPU-side worker `worker.py`, CLI demo `demo_server.py`, web studio `studio/`. The same day brought two fixes: no stutter when cutting inside a sentence, and no hang when switching sessions.
@@ -84,6 +86,8 @@ Measured the same way as the public RTX 5090 benchmark: `--benchmark`, the proje
 | 480×800 | 2× | 960×1600 | **31.7 fps** | 26.99 fps |
 | 512×864 | 2× | 1024×1728 | **27.0 fps** | 22.90 fps |
 | 768×1280 | 1× | 768×1280 | 13.6 fps | 11.45 fps |
+
+> These are frame rates for a standalone 5 s clip. A live stream is always 24 fps, so what matters is how much faster than real time the engine is: a 480×800 base is 1.32× on the RTX PRO 6000 and only 1.12× on the RTX 5090, which leaves little headroom. We have only measured live streaming at 384×576 (about 2×, below). The worker estimates speed from the base size at start, then, for S3, once the two idle clips it renders at start are done, cuts speech by the speed it actually measured; the push bitrate also scales with frame size (`PUSH_KBPS` / `PREVIEW_KBPS` override it). For a larger size in the studio set `STUDIO_SIZE=480x800`, and crop the portrait to the same aspect ratio as the base.
 
 In a live session (RTX PRO 6000, base 384×576 upscaled 2× to 768×1152):
 
@@ -251,7 +255,7 @@ python worker.py
 - `H3_VAE=sol24` is sharper and 4–7% slower; `fast8` is the fastest.
 - H3 always uses SenseNova-Realita's official structured prompt; the `prompt` sent at start is ignored. Change actions from the studio instead (see below).
 - Actions need a one-line change to locavatar's `h3_live_worker.py` (accept a per-request motion prompt). The worker makes a patched copy on the GPU box at session start and leaves the original alone; if upstream changes that line, it falls back to the original without actions.
-- Going live takes longer: H3's first render warms up for about 20 s, so expect roughly half a minute from start to first words (estimated; S3 measures about 13 s).
+- Going live takes longer: H3's first render warms up for about 20 s; on an RTX PRO 6000 we measured 18–26 s from start to first words (S3: about 13 s) and about 4.5 s from first audio to lips moving (S3: about 2.75 s).
 
 Stuck? See the [FAQ](#-faq).
 
@@ -264,7 +268,7 @@ Stuck? See the [FAQ](#-faq).
 - **LLM**: any OpenAI Realtime-protocol voice model, producing 24 kHz speech directly, so no separate TTS is needed. Defaults to Alibaba DashScope Qwen-Omni-Realtime; for OpenAI set `REALTIME_URL` and `REALTIME_OPENAI=1`.
 - **Chat and gifts**: chat is batched every 4 s, and the avatar answers up to the 4 latest messages; gifts are thanked immediately; "点歌 <title>" plays the matching song from `SONGS_DIR`; after 30 s of silence the avatar starts small talk.
 - **Say this**: type a line and the avatar reads it out verbatim.
-- **Actions** (only when the GPU box runs H3): wave, heart, thank, nod, laugh, surprise, think, thumbs-up, or your own sentence (English works best). While she talks, the action applies to the next sentence; otherwise she performs it in a clip of about 3 s and returns to idle. She waves when greeting and makes a heart when thanking gifts.
+- **Actions** (only when the GPU box runs H3; experimental, gestures were not clearly visible in our test frames): wave, heart, thank, nod, laugh, surprise, think, thumbs-up, or your own sentence (English works best). While she talks, the action applies to the next sentence; otherwise she performs it in a clip of about 3 s and returns to idle. She waves when greeting and makes a heart when thanking gifts.
 - **Live view**: the right-hand player shows exactly what is being pushed, 24 fps with audio, about 1 s behind. "只留画面" (clean view) hides everything else so streaming software can capture the window. With Vidu cloud, the page watches the platform-managed RTC room.
 - **Douyin chat reader**: on the streaming computer, install Tampermonkey in Chrome and then `studio/gongping_reader.user.js` (the studio page links to it). Open your Douyin live-room page, choose "填上报地址" (set ingest URL) in the script menu and paste the URL the studio shows. The script only reads chat already rendered on the page: no Douyin API calls, no traffic capture, no login.
 
@@ -307,6 +311,7 @@ No GPU, or just want to try it first? The studio can render with Vidu's open-pla
 | `H3_VAE` | `fast8` | H3 only: `fast8` (fastest) / `sol24` (sharper) / `full` |
 | `LOCAVATAR_PYTHON` | the worker's Python | H3 only: Python that runs `h3_live_worker.py`; needs torch and `tokenizers==0.22.2` |
 | `GPU_WORK` | system temp dir | Work directory; each session gets its own subdirectory |
+| `PUSH_KBPS` / `PREVIEW_KBPS` | from frame size | Video bitrate (kbps) for the RTMP push / web preview. Unset: 3000 / 2000 at 768×1152, scaled by pixel count, capped at 8000 / 5000 |
 
 ### studio/studio.py (web studio)
 
@@ -319,6 +324,7 @@ No GPU, or just want to try it first? The studio can render with Vidu's open-pla
 | `VIDU_API_URL` | `https://api.vidu.cn` | Vidu API base (China site) |
 | `VIDU_MODEL` / `VIDU_RESOLUTION` | `vidu-s3` / `720p` | Model and resolution for Vidu cloud |
 | `STUDIO_MAX_SECONDS` | empty | Hard cap per session in seconds, overriding the minutes on the page; for Vidu cloud it counts from session creation |
+| `STUDIO_SIZE` / `STUDIO_UPSCALE` | `384x576` / `2` | Base size for your own GPU (both sides multiples of 32) and upscale factor |
 | `REALTIME_URL` | DashScope `qwen3.8-omni-flash-realtime` | Any OpenAI Realtime-protocol endpoint |
 | `REALTIME_OPENAI` | empty | Set to `1` to send the `OpenAI-Beta` header OpenAI requires |
 | `SONGS_DIR` | empty | Songs for requests (wav / mp3 / m4a / flac / ogg); the file name is the song title |
@@ -414,7 +420,7 @@ The engine runs in its own process group and is stopped as a group, waiting at m
 
 ## ❓ FAQ
 
-- **S3 or H3?** For resolution and headroom, S3 (about 49 fps at 768×1152; 960×1600 still runs in real time). For a faster first frame and a face closer to the source photo, H3 (first frame about 1 s sooner than S3, but 35 fps at 768×1152; keep output at or below 960×1280). Neither license covers the US, UK, EU or South Korea.
+- **S3 or H3?** For resolution and headroom, S3 (about 49 fps at 768×1152; 960×1600 is fast enough on paper but only 1.1–1.3× real time, and we have not measured it live). For a faster first frame and a face closer to the source photo, H3 (first frame about 1 s sooner than S3, but 35 fps at 768×1152; keep output at or below 960×1280). Neither license covers the US, UK, EU or South Korea.
 - **Build fails with `cvt.rn.satfinite.e2m1x2 not supported on sm_120`**: set `CMAKE_CUDA_ARCHITECTURES` to `120a`, not `120`.
 - **H3 build fails with `CMake 3.25 or higher is required`**: the system cmake is too old; `pip install cmake ninja` and use that one.
 - **H3 fails with `'Tokenizer' object has no attribute 'token_to_id'`**: `pip install "tokenizers==0.22.2"`; 1.0 changed the API.

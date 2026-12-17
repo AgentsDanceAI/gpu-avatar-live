@@ -112,7 +112,17 @@ IDLE_S = 3.0
 GAP_FLUSH_S = 1.2
 # 一段最长 / 快播空时最少攒多少 / 屏上空着等多久先画: 按引擎分, 见 EngineSpec.max_seg_s 等
 SAFETY_S = 0.5
-PREVIEW_EVERY = 6                    # 每 6 帧发一张预览 (每秒 4 张)
+# 速度 / 首窗按底图尺寸估初值, 开播后按实测改 (EngineSpec.speed_at / Engine.speed)。
+# ⚠️ 早先写死成 384×576 的值 (S3 实时的 1.8 倍): 有人用底图 480×800 (放大到 960×1600) 开播, 实际只有 1.1–1.3 倍,
+#    切段按 1.8 倍算偏晚, 说话时屏上画面放空、停住。
+REF_PX = 384 * 576                   # speed / first_window_s 是在这个底图尺寸下量的
+MEASURE_SAFETY = 0.9                 # 实测速度打九折再用
+# 码率按画面像素数放大 (768×1152 = 推流 3 Mbps / 网页 2 Mbps); 环境变量 PUSH_KBPS / PREVIEW_KBPS 可直接指定。
+# 早先写死 3 / 2 Mbps: 960×1600 每个像素分到的码率只有 768×1152 的六成, 头发、衣服花纹发糊。
+REF_OUT_PX = 768 * 1152
+PUSH_BPS = (3_000_000, 1_500_000, 8_000_000)        # (768×1152 时, 最低, 最高)
+PREVIEW_BPS = (2_000_000, 1_000_000, 5_000_000)
+PREVIEW_EVERY = 6                   # 每 6 帧发一张预览 (每秒 4 张)
 PREVIEW_W = 360
 HARD_MAX_S = 4 * 3600                # 服务器那边有每场上限; 这里再兜一道, 防止服务器断了以后一直推
 TICKET_TTL_S = 300
@@ -132,6 +142,15 @@ def pad_seconds(n_bytes: int) -> float:
     """这段声音交给引擎时的时长: 补到 0.5 秒的整数倍, 至少 1 秒。"""
     s = n_bytes / IN_BPS
     return max(1.0, -(-s // 0.5) * 0.5)
+
+
+def bitrate_for(w: int, h: int, spec: tuple[int, int, int], env: str) -> int:
+    """按输出像素数放大码率 (spec = 768×1152 时的码率, 最低, 最高); 环境变量 (单位 kbps) 优先。"""
+    with contextlib.suppress(ValueError):
+        if os.environ.get(env):
+            return int(float(os.environ[env]) * 1000)
+    base, lo, hi = spec
+    return int(min(hi, max(lo, base * w * h / REF_OUT_PX)) // 100_000 * 100_000)
 
 
 def write_wav(path: pathlib.Path, pcm: bytes, seconds: float) -> None:
@@ -170,8 +189,24 @@ class EngineSpec:
 
     @property
     def speed(self) -> float:
-        """引擎出帧是实时的几倍, 留了余量。RTX PRO 6000 上 384×576 放大 2 倍: S3 约 2 倍; H3 约 1.15 倍。"""
+        """引擎出帧是实时的几倍, 留了余量。RTX PRO 6000 上 384×576 放大 2 倍: S3 约 2 倍; H3 约 1.15 倍。
+        这是底图 384×576 (REF_PX) 的值; 别的尺寸按 speed_at() 估初值, 开播后 Engine 再按实测改 (见 Engine.speed)。"""
         return 1.1 if self.kind == "h3" else 1.8
+
+    @property
+    def px_k(self) -> float:
+        """底图像素多了以后慢多少: 速度 ∝ (像素数)^-k。RTX PRO 6000 实测 (都放大 2 倍):
+        S3 底图 384×576 / 384×640 / 480×800 / 512×864 = 49.8 / 45.1 / 31.7 / 27.0 fps → k ≈ 0.85;
+        H3 底图 384×576 / 480×640 = 实时的 1.15 / 1.06 倍 → k ≈ 0.25。"""
+        return 0.25 if self.kind == "h3" else 0.85
+
+    def speed_at(self, px: int) -> float:
+        """按底图像素数估的速度 (开播前的初值; 例: S3 底图 480×800 ≈ 1.13 倍, 384×576 = 1.8 倍)。"""
+        return self.speed * (REF_PX / max(px, 1)) ** self.px_k
+
+    def first_window_at(self, seconds: float, px: int) -> float:
+        """按底图像素数估的首窗时间 (开播前的初值): 底图越大越慢, 和 speed_at 同一个比例。"""
+        return self.first_window_s(seconds) * (max(px, 1) / REF_PX) ** self.px_k
 
     # 切段 (说明见文件头「声音怎么切」)。S3 比实时快约 2 倍, 碎一点也追得上; H3 每段请求都有约 1.5 秒的首帧开销, 又只快 1.15 倍,
     # 段切碎了就追不上 (粗算一段要 11 秒以上才抵得掉开销), 所以 H3 尽量整句交、长段交: 它是流式出的, 不受 S3 那个 12 秒上限。
@@ -272,8 +307,39 @@ class Engine:
         self.width = self.height = 0
         self.req = 0
         self.lock = asyncio.Lock()
+        self.px = REF_PX                     # 这一场的底图像素数
+        self.measured: float | None = None   # S3 实测: 每秒画出几秒画面 (含首窗)
+        self.first_ratio: float | None = None  # 实测首窗 / 估的首窗
+
+    @property
+    def speed(self) -> float:
+        """出帧是实时的几倍 —— S3 量到过就用实测 (打九折), 没量到用按尺寸估的初值。"""
+        if self.measured is not None:
+            return min(4.0, max(0.5, self.measured * MEASURE_SAFETY))
+        return self.spec.speed_at(self.px)
+
+    def first_window_s(self, seconds: float) -> float:
+        """一段交给引擎以后多久出第一窗 —— 按尺寸估, 量到过就按实测比例修正。"""
+        est = self.spec.first_window_at(seconds, self.px)
+        return est * min(4.0, max(0.5, self.first_ratio)) if self.first_ratio is not None else est
+
+    def _measure(self, seconds: float, latency: float, frames: int, total: float) -> None:
+        """一段画完记一笔 (滑动平均): 速度 = 画出的秒数 / 交出去到画完的总时间 (含首窗, 和 spec.speed 同一个口径)。
+        只有 S3 按实测改: H3 每段都有约 1.5 秒首帧开销, 总时间口径算出来远低于它的 1.1, 它的切法 (引擎空了再取) 已在真卡上调好,
+        改了反而切得更碎; H3 只记日志。第一段带暖机不算; 太短的段量不准也不算。"""
+        if self.req <= 1 or seconds < 1.5 or frames < FPS or total <= 0.2:
+            return
+        sp = frames / FPS / total
+        ratio = latency / max(0.05, self.spec.first_window_at(seconds, self.px))
+        if self.spec.kind == "s3":
+            self.measured = sp if self.measured is None else 0.5 * self.measured + 0.5 * sp
+            self.first_ratio = ratio if self.first_ratio is None else 0.5 * self.first_ratio + 0.5 * ratio
+        log.info("引擎实测: 实时的 %.2f 倍 (切段按 %.2f), 首窗 %.2f 秒 (估 %.2f)",
+                 sp, self.speed, latency, self.spec.first_window_at(seconds, self.px))
 
     async def start(self, image: pathlib.Path, w: int, h: int, upscale: int, prompt: str) -> None:
+        self.px, self.measured, self.first_ratio = w * h, None, None
+        log.info("底图 %dx%d: 按尺寸估 %s 出帧是实时的 %.2f 倍", w, h, self.spec.label, self.spec.speed_at(self.px))
         nv = self._torch_nvidia()
         env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True", "OMP_NUM_THREADS": "12"}
         if nv:
@@ -327,22 +393,28 @@ class Engine:
             self.proc.stdin.write((json.dumps(req) + "\n").encode())
             await self.proc.stdin.drain()
             frame_bytes = self.width * self.height * 3
+            t0, latency, got = time.monotonic(), None, 0   # 量速度用
             while True:
                 m = await self._message()
                 ev = m.get("event")
                 if ev in ("done", "cancelled"):
+                    if ev == "done" and latency is not None:
+                        self._measure(seconds, latency, got, time.monotonic() - t0)
                     return ev
                 if ev == "error":
                     raise RuntimeError(str(m.get("message"))[:200])
                 if ev != "frames":
                     continue
                 n = int(m["count"])
+                if latency is None:
+                    latency = time.monotonic() - t0
                 if m["rgb_bytes"] != n * frame_bytes or m["pcm_bytes"] != n * FRAME_PCM_BYTES:
                     raise RuntimeError("bad media window")
                 rgb = await self.proc.stdout.readexactly(m["rgb_bytes"])
                 pcm = await self.proc.stdout.readexactly(m["pcm_bytes"])
                 arr = np.frombuffer(rgb, dtype=np.uint8).reshape(n, self.height, self.width, 3)
                 on_window([(arr[i], pcm[i * FRAME_PCM_BYTES:(i + 1) * FRAME_PCM_BYTES]) for i in range(n)])
+                got += n
 
     def cancel(self) -> None:
         if self.proc is not None and self.proc.stdin is not None and self.proc.returncode is None:
@@ -683,12 +755,13 @@ class Session:
         self.tl = Timeline(idle_loop(clips))
         W, H = self.engine.width, self.engine.height
         self.overlay = make_overlay(str(msg.get("overlay") if msg.get("overlay") is not None else self.engine.spec.overlay), W)
-        self.outs = [RtmpOut(u, W, H) for u in (msg.get("rtmp") or [])[:5] if str(u).startswith("rtmp")]
-        self.live = LiveMp4(W, H, self._live_chunk(asyncio.get_running_loop()))
+        push, prev = bitrate_for(W, H, PUSH_BPS, "PUSH_KBPS"), bitrate_for(W, H, PREVIEW_BPS, "PREVIEW_KBPS")
+        self.outs = [RtmpOut(u, W, H, push) for u in (msg.get("rtmp") or [])[:5] if str(u).startswith("rtmp")]
+        self.live = LiveMp4(W, H, self._live_chunk(asyncio.get_running_loop()), prev)
         self.tasks = [asyncio.create_task(self._clock()), asyncio.create_task(self._render()), asyncio.create_task(self._segmenter())]
         await self.link.send_json({"type": "ready", "session": self.sid, "width": W, "height": H, "pushing": len(self.outs),
                                    "motion": self.engine.motion})
-        log.info("开播 %s %dx%d 推流 %d 路", self.sid[-6:], W, H, len(self.outs))
+        log.info("开播 %s %dx%d 推流 %d 路 %.1f Mbps, 网页 %.1f Mbps", self.sid[-6:], W, H, len(self.outs), push / 1e6, prev / 1e6)
 
     def _live_chunk(self, loop):
         def on_chunk(kind: int, data: bytes) -> None:
@@ -718,7 +791,7 @@ class Session:
     def _runway_s(self) -> float:
         """屏上还能连着放多久 —— 已排上时间线的 + 已交给引擎还没排上的, 减去这些还要画多久。"""
         busy = self.tl.busy_s() if self.tl is not None else 0.0
-        return busy + self.pending_s - self.pending_s / self.engine.spec.speed
+        return busy + self.pending_s - self.pending_s / self.engine.speed
 
     def _maybe_cut(self) -> None:
         buf = len(self.pcm) / IN_BPS
@@ -727,7 +800,7 @@ class Session:
             self._cut(sp.max_seg_s, "max")
             return
         runway = self._runway_s()
-        need = self.engine.spec.first_window_s(buf) + SAFETY_S   # 这段交出去到出第一窗大约要多久
+        need = self.engine.first_window_s(buf) + SAFETY_S   # 这段交出去到出第一窗大约要多久
         if runway > 0.05 and buf >= sp.min_seg_s and runway < need:
             self._cut(buf, "starve")                    # 屏上快播空了: 先画攒到的
         elif runway <= 0.05 and buf >= 1.0 and time.monotonic() - self.utt_t0 >= sp.idle_start_s:
@@ -773,7 +846,7 @@ class Session:
         secs = pad_seconds(len(data)) if pad else len(data) / IN_BPS
         self.pending_s += secs
         motion = self._take_motion()
-        log.info("切段 %.1f 秒 (%s) 屏上还能放 %.1f 秒%s", secs, why, self._runway_s() - secs + secs / self.engine.spec.speed,
+        log.info("切段 %.1f 秒 (%s) 屏上还能放 %.1f 秒%s", secs, why, self._runway_s() - secs + secs / self.engine.speed,
                  f" 动作: {motion[:40]}" if motion else "")
         self.segs.put_nowait((data, secs, motion))
 
@@ -818,7 +891,7 @@ class Session:
             return
         runway = self._runway_s()
         if runway > 0.05:
-            if buf >= 1.0 and runway <= sp.first_window_s(buf) + SAFETY_S + 0.5:
+            if buf >= 1.0 and runway <= self.engine.first_window_s(buf) + SAFETY_S + 0.5:
                 self._cut(buf, "pull")
         elif buf >= 1.0 and time.monotonic() - self.utt_t0 >= sp.idle_start_s:
             self._cut(buf, "slow")

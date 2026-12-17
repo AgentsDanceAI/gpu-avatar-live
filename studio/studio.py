@@ -30,6 +30,7 @@
   VIDU_MODEL / VIDU_RESOLUTION   可选, 默认 vidu-s3 / 720p
   SONGS_DIR           可选: 放几首歌 (任意格式), 文件名 = 歌名, 观众发「点歌 歌名」就唱
   STUDIO_MAX_SECONDS  可选: 每场最长多少秒 (盖过网页上填的分钟数; 试 Vidu 时设小一点, 比如 30, 从建会话那一刻算)
+  STUDIO_SIZE / STUDIO_UPSCALE  可选: 自建显卡的底图尺寸和放大倍数, 默认 384x576 / 2 (输出 768×1152)
   HOST / PORT         默认 0.0.0.0:8080
   AVATAR_SECRET 和 VIDU_API_KEY 至少配一个。worker 那边: AVATAR_SERVER_URL=ws://<这台机器>:8080/worker
 
@@ -93,6 +94,14 @@ _RTMP = re.compile(r"rtmps?://\S{4,2040}")
 
 def env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
+
+
+def gpu_size() -> tuple[list[int], int]:
+    """自建显卡的底图尺寸和放大倍数: STUDIO_SIZE=480x800 / STUDIO_UPSCALE=1|2, 默认 384x576 放大 2 倍。
+    宽高都要是 32 的倍数 (H3 硬性要求, S3 也按这个来); 写错了退回默认。"""
+    m = re.fullmatch(r"(\d{3,4})[x×*](\d{3,4})", env("STUDIO_SIZE", "384x576"))
+    size = [int(m[1]), int(m[2])] if m and int(m[1]) % 32 == 0 and int(m[2]) % 32 == 0 else [384, 576]
+    return size, 1 if env("STUDIO_UPSCALE") == "1" else 2
 
 
 # ── 歌 ───────────────────────────────────────────────────────────────────────
@@ -449,7 +458,8 @@ class Room:
         if self.worker is None:
             raise web.HTTPServiceUnavailable(text="显卡机没连上 (worker.py 没在跑?)")
         await self.send({"type": "start", "session": self.sid, "image": base64.b64encode(self.image).decode(),
-                         "size": [384, 576], "upscale": 2, "rtmp": self.rtmp, "prompt": self.prompt, "max_s": self.max_s})
+                         "size": gpu_size()[0], "upscale": gpu_size()[1], "rtmp": self.rtmp, "prompt": self.prompt,
+                         "max_s": self.max_s})
         try:
             await asyncio.wait_for(self.ready.wait(), timeout=300)
         except asyncio.TimeoutError:
