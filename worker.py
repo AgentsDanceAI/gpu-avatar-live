@@ -21,7 +21,7 @@
 
 协议 (文字帧都是 JSON):
   本机 → 服务器   {"type":"hello","name":"显卡名 · 引擎名","engine":"s3"|"h3","v":1}   连上就报到
-                  {"type":"ready","session","width","height","pushing"} 引擎起好、待机画面备好, 可以说话了
+                  {"type":"ready","session","width","height","pushing","motion"} 引擎起好、待机画面备好, 可以说话了
                   {"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped","holds"}   每 2 秒一次
                   {"type":"ended","session","why"}                     这一场结束 (停播 / 出错 / 到上限)
                   二进制 = 预览 JPEG (0xFF 开头); 或 1 字节类型 + 分片 MP4 (0x02 初始化段 / 0x01 分片, 每片从关键帧开始)
@@ -29,6 +29,9 @@
                   二进制 = 24kHz 单声道 16 位 PCM (数字人要说的话)
                   {"type":"flush"}       一句说完了: 攒着的声音马上拿去渲染
                   {"type":"interrupt"}   打断: 丢掉没播的
+                  {"type":"motion","text":"英文动作描述","seconds":3,"next":false}   换动作 (只有 h3): 正在说话就用在下一段话上,
+                                         没在说话就单独画一段不出声的动作片段; "next":true = 只用在接下来那句话上 (大模型马上要说的,
+                                         比如打招呼时挥手), 不单独画; ready 里 "motion":true 才支持
                   {"type":"stop","session"}
 
 声音怎么切: 引擎一次吃一个 1–12 秒 (0.5 秒一档) 的音频文件, 整段先过主干再一窗一窗出画面, 所以不能边收边画。
@@ -175,12 +178,46 @@ class EngineSpec:
         实测首帧 1.4–1.9 秒。"""
         return 1.6 if self.kind == "h3" else 0.3 + 0.17 * seconds
 
-    def command(self, image: pathlib.Path, w: int, h: int, upscale: int, prompt: str, out: pathlib.Path) -> list[str]:
+    @property
+    def h3_scripts(self) -> pathlib.Path:
+        return pathlib.Path(self.src) / "engines/nvidia/h3/scripts"
+
+    def motion_prompt(self, action: str, quiet: bool) -> str:
+        """SenseNova-Realita 的分段动作提示词 (和它官方的 motion prompt 同一种写法), action 是一句英文动作描述。"""
+        action = action.strip().rstrip(".")
+        if quiet:
+            return ("[Shot 1] Static Shot. Unedited raw camera feed in silence. "
+                    f"<Subject 1> {action}, then returns to a relaxed pose, strictly keeping all clothing, headwear, veils, "
+                    "and accessories intact, with a gently closed mouth and natural breathing.")
+        return ("[Shot 1] Static Shot. Unedited raw camera feed. "
+                f"<Subject 1> {action} while speaking, strictly keeping all clothing, headwear, veils, and accessories intact, "
+                "with accurate lip-sync matching <Audio 1>.")
+
+    def h3_motion_script(self, out: pathlib.Path) -> pathlib.Path | None:
+        """locavatar 的 h3_live_worker.py 每段请求只用两句固定的动作提示词 (说话 / 待机)。在本机现场抄一份、只改一行,
+        让请求里的 "motion" 字段能换掉它。不往仓库里放改过的副本 (locavatar 不是 MIT)。上游那行变了就返回 None, 照常用原版。"""
+        src = self.h3_scripts / "h3_live_worker.py"
+        marker = "active_motion = idle_motion_prompt if quiet else motion_prompt"
+        try:
+            text = src.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        if text.count(marker) != 1:
+            return None
+        patched = text.replace(marker, 'active_motion = str(req.get("motion") or "").strip() or (idle_motion_prompt if quiet else motion_prompt)')
+        dst = out / "h3_live_worker_motion.py"
+        out.mkdir(parents=True, exist_ok=True)
+        dst.write_text("# 由 gpu-avatar-live 的 worker.py 从 locavatar 的 h3_live_worker.py 生成, 只改了一行: "
+                       "每段请求可以带 \"motion\" 换动作提示词。\n" + patched, encoding="utf-8")
+        return dst
+
+    def command(self, image: pathlib.Path, w: int, h: int, upscale: int, prompt: str, out: pathlib.Path,
+                script: pathlib.Path | None = None) -> list[str]:
         if w % 32 or h % 32:
             raise ValueError(f"底图宽高要是 32 的倍数, 收到 {w}x{h}")
         sr = ["--nanovsr", f"{self.models}/upscale_models/nanovsr_644k_x4.safetensors", "--upscale", "2"] if upscale == 2 else []
         if self.kind == "h3":
-            script = pathlib.Path(self.src) / "engines/nvidia/h3/scripts/h3_live_worker.py"
+            script = script or self.h3_scripts / "h3_live_worker.py"
             cmd = [self.python, str(script), "--live-worker", "--model-root", self.models, "--image", str(image),
                    "--avatar-size", str(w), str(h), "--output", str(out), "--daemon-bin", self.binary, "--h3-vae", self.vae]
             if self.vae != "fast8":
@@ -212,6 +249,7 @@ class Engine:
     def __init__(self, spec: EngineSpec, work: pathlib.Path):
         self.spec, self.work = spec, work
         self.proc: asyncio.subprocess.Process | None = None
+        self.motion = False                  # 这台引擎能不能每段换动作 (h3 且副本生成成功)
         self.width = self.height = 0
         self.req = 0
         self.lock = asyncio.Lock()
@@ -222,7 +260,14 @@ class Engine:
         if nv:
             libs = [str(nv / p) for p in ("cudnn/lib", "cuda_nvrtc/lib", "nvjitlink/lib")] + [str(nv.parent / "torch/lib")]
             env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).rstrip(":")
-        cmd = self.spec.command(image, w, h, upscale, prompt, self.work / "engine")
+        script = self.spec.h3_motion_script(self.work / "h3") if self.spec.kind == "h3" else None
+        self.motion = script is not None
+        if self.spec.kind == "h3":
+            if script is None:
+                log.warning("h3_live_worker.py 里没找到要改的那一行 (上游改过?), 用原版, 这一场换不了动作")
+            # 副本放在工作目录里, 它要 import 的 h3_bundle / h3_run 等还在 locavatar 原目录
+            env["PYTHONPATH"] = ":".join([str(self.spec.h3_scripts), env.get("PYTHONPATH", "")]).rstrip(":")
+        cmd = self.spec.command(image, w, h, upscale, prompt, self.work / "engine", script)
         errlog = open(self.work / "engine.log", "ab", buffering=0)  # noqa: SIM115  跟着进程活
         self.proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                          stderr=errlog, env=env, limit=1 << 20,
@@ -249,14 +294,17 @@ class Engine:
             raise RuntimeError("engine exited (see engine.log)")
         return json.loads(line)
 
-    async def render(self, seconds: float, audio: pathlib.Path | None, seed: int, on_window) -> str:
-        """渲染一段; 每出一窗调 on_window(list[(rgb ndarray, pcm bytes)])。返回 done / cancelled。"""
+    async def render(self, seconds: float, audio: pathlib.Path | None, seed: int, on_window, motion: str = "") -> str:
+        """渲染一段; 每出一窗调 on_window(list[(rgb ndarray, pcm bytes)])。返回 done / cancelled。
+        motion = 英文动作描述 (只有 self.motion 为真时才带上)。"""
         async with self.lock:
             assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
             self.req += 1
             req = {"id": self.req, "duration": seconds, "quiet": audio is None, "seed": seed}
             if audio is not None:
                 req["audio"] = str(audio)
+            if motion and self.motion:
+                req["motion"] = self.spec.motion_prompt(motion, quiet=audio is None)
             self.proc.stdin.write((json.dumps(req) + "\n").encode())
             await self.proc.stdin.drain()
             frame_bytes = self.width * self.height * 3
@@ -596,6 +644,7 @@ class Session:
         self.utt_t0 = 0.0                    # 这一句第一包声音进来的时间
         self.started = time.time()
         self.max_s = HARD_MAX_S
+        self.next_motion: tuple[str, float] | None = None   # (英文动作描述, 什么时候点的) —— 用在下一段上, 15 秒没用上就作废
 
     async def start(self, msg: dict) -> None:
         img_bytes = base64.b64decode(msg["image"])
@@ -617,7 +666,8 @@ class Session:
         self.outs = [RtmpOut(u, W, H) for u in (msg.get("rtmp") or [])[:5] if str(u).startswith("rtmp")]
         self.live = LiveMp4(W, H, self._live_chunk(asyncio.get_running_loop()))
         self.tasks = [asyncio.create_task(self._clock()), asyncio.create_task(self._render()), asyncio.create_task(self._segmenter())]
-        await self.link.send_json({"type": "ready", "session": self.sid, "width": W, "height": H, "pushing": len(self.outs)})
+        await self.link.send_json({"type": "ready", "session": self.sid, "width": W, "height": H, "pushing": len(self.outs),
+                                   "motion": self.engine.motion})
         log.info("开播 %s %dx%d 推流 %d 路", self.sid[-6:], W, H, len(self.outs))
 
     def _live_chunk(self, loop):
@@ -687,11 +737,32 @@ class Session:
             data, self.pcm = bytes(self.pcm), bytearray()
             self._submit(data, pad=True, why="end")
 
+    def _take_motion(self) -> str:
+        m, self.next_motion = self.next_motion, None
+        return m[0] if m and time.monotonic() - m[1] < 15 else ""
+
     def _submit(self, data: bytes, *, pad: bool, why: str) -> None:
         secs = pad_seconds(len(data)) if pad else len(data) / IN_BPS
         self.pending_s += secs
-        log.info("切段 %.1f 秒 (%s) 屏上还能放 %.1f 秒", secs, why, self._runway_s() - secs + secs / self.engine.spec.speed)
-        self.segs.put_nowait((data, secs))
+        motion = self._take_motion()
+        log.info("切段 %.1f 秒 (%s) 屏上还能放 %.1f 秒%s", secs, why, self._runway_s() - secs + secs / self.engine.spec.speed,
+                 f" 动作: {motion[:40]}" if motion else "")
+        self.segs.put_nowait((data, secs, motion))
+
+    def motion(self, msg: dict) -> None:
+        """换动作。正在说话 (或攒着话、排着段) 就用在下一段话上; 屏上空着就单独画一段不出声的动作片段。"""
+        if not self.engine.motion:
+            return
+        text = str(msg.get("text") or "").strip()[:200]
+        if not text:
+            return
+        self.next_motion = (text, time.monotonic())
+        busy = self.speaking or bool(self.pcm) or not self.segs.empty() or self.pending_s > 0.05
+        if not busy and not msg.get("next"):
+            secs = min(6.0, max(1.5, float(msg.get("seconds") or 3.0)))
+            self.pending_s += secs
+            log.info("动作片段 %.1f 秒: %s", secs, text[:40])
+            self.segs.put_nowait((None, secs, self._take_motion()))
 
     def interrupt(self) -> None:
         self.pcm = bytearray()
@@ -714,10 +785,12 @@ class Session:
 
     async def _render(self) -> None:
         while not self.closed:
-            data, secs = await self.segs.get()
+            data, secs, motion = await self.segs.get()
             self.seg_no += 1
-            path = self.work / f"seg{self.seg_no % 8}.wav"
-            write_wav(path, data, secs)
+            path = None
+            if data is not None:                       # None = 不出声的动作片段
+                path = self.work / f"seg{self.seg_no % 8}.wav"
+                write_wav(path, data, secs)
             first = [True]
             left = [secs]
 
@@ -731,7 +804,7 @@ class Session:
 
             self.speaking = True
             try:
-                await self.engine.render(secs, path, 42, on_window)
+                await self.engine.render(secs, path, 42, on_window, motion)
             except Exception as e:  # noqa: BLE001
                 log.warning("渲染失败: %s", e)
                 await self.stop("engine_error")
@@ -875,6 +948,8 @@ class Link:
                 s.flush()
             elif t == "interrupt":
                 s.interrupt()
+            elif t == "motion":
+                s.motion(msg)
             elif t == "stop" and str(msg.get("session") or s.sid) == s.sid:
                 asyncio.create_task(s.stop(str(msg.get("why") or "server_stop")))
 

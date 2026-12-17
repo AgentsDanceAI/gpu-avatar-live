@@ -18,6 +18,7 @@
   .row { display: flex; gap: 8px; align-items: center; }
   .row > * { flex: 1; }
   .row > .fit { flex: 0 0 auto; width: auto; }
+  .row.wrap { flex-wrap: wrap; }
   button.act { background: var(--hot); color: #fff; border: 0; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; }
   button.ghost { background: none; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; }
   button:disabled { opacity: .45; cursor: default; }
@@ -30,6 +31,7 @@
   .log div { padding: 2px 0; border-bottom: 1px dashed #24242c; }
   .log .her { color: var(--ink); }
   .log .gift { color: #ffc24b; }
+  .log .motion { color: #9be7a1; }
   .thumb { width: 64px; height: 96px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
   [hidden] { display: none !important; }
   body.clean header, body.clean .side, body.clean .stat, body.clean .log, body.clean .tools { display: none; }
@@ -63,6 +65,11 @@
       <div class="row"><input id="cUser" placeholder="昵称" class="fit" style="width:96px"><input id="cText" placeholder="说点什么 (发「点歌 歌名」点歌)"><button class="ghost fit" id="cSend">发</button></div>
       <label>礼物</label>
       <div class="row"><input id="gUser" placeholder="昵称" class="fit" style="width:96px"><input id="gName" value="小心心"><input id="gCount" type="number" min="1" value="1" class="fit" style="width:64px"><button class="ghost fit" id="gSend">送</button></div>
+      <div id="motionBox" hidden>
+        <label>让她做个动作 (SenseNova-Realita / H3; 正在说话就用在下一句上)</label>
+        <div class="row wrap" id="motions"></div>
+        <div class="row"><input id="motionText" placeholder="自己写 (英文更准): waves both hands excitedly"><button class="ghost fit" id="motionSend">做</button></div>
+      </div>
       <label>让她照着说</label>
       <div class="row"><input id="sayText" placeholder="原话"><button class="ghost fit" id="saySend">说</button></div>
       <label>读公屏: 开播电脑的浏览器装 Tampermonkey → <a id="ujs" href="/gongping_reader.user.js" style="color:#8fd3ff">装读公屏脚本</a> → 打开自己的抖音直播间网页 → 脚本菜单「填上报地址」粘下面这条</label>
@@ -101,12 +108,16 @@
   async function refresh() {
     let s;
     try { s = await api("/api/state"); } catch (e) { say("读不到状态: " + e.message); return; }
-    if (first) { first = false; $("#voices").innerHTML = s.voices.map((v) => `<option value="${esc(v)}">`).join(""); }
+    if (first) {
+      first = false; $("#voices").innerHTML = s.voices.map((v) => `<option value="${esc(v)}">`).join("");
+      $("#motions").innerHTML = (s.motions || []).map((m) => `<button class="ghost fit" data-k="${esc(m.key)}">${esc(m.label)}</button>`).join("");
+      $("#motions").onclick = (e) => { const k = e.target.dataset?.k; if (k) act({ key: k }); };
+    }
     const r = s.room, w = s.worker, sel = $("#renderer");
     sel.options[0].disabled = !w.enabled; sel.options[1].disabled = !s.vidu;
     if (sel.selectedOptions[0]?.disabled) sel.value = s.vidu && !w.online ? "vidu" : "gpu";
     const can = sel.value === "vidu" ? s.vidu : w.online;
-    $("#start").disabled = !!r.on || !can; $("#stop").disabled = !r.on; $("#live").hidden = !r.on;
+    $("#start").disabled = !!r.on || !can; $("#stop").disabled = !r.on; $("#live").hidden = !r.on; $("#motionBox").hidden = !r.motion;
     $("#ingest").value = s.ingest_key ? `${location.origin}/api/ingest?key=${s.ingest_key}` : "";
     const g = r.gpu || {};
     $("#top").textContent = [!w.enabled ? "" : w.online ? `显卡机: ${w.name}` : "显卡机没连上 (worker.py 没在跑?)",
@@ -229,6 +240,9 @@
   $("#gSend").onclick = () => ev({ kind: "gift", user: $("#gUser").value || "一位朋友", gift: $("#gName").value || "礼物", count: +$("#gCount").value || 1 });
   $("#saySend").onclick = () => $("#sayText").value.trim() && ev({ kind: "say", text: $("#sayText").value }, $("#sayText"));
   $("#copy").onclick = () => navigator.clipboard?.writeText($("#ingest").value);
+  const act = (body) => api("/api/motion", body).then(() => refresh()).catch((e) => say("动作没发出去: " + e.message));
+  $("#motionSend").onclick = () => $("#motionText").value.trim() && act({ text: $("#motionText").value }).then(() => { $("#motionText").value = ""; });
+  $("#motionText").onkeydown = (e) => { if (e.key === "Enter") $("#motionSend").click(); };
 
   $("#sound").onclick = () => {
     soundOn = !soundOn; $("#video").muted = !soundOn; $("#sound").textContent = soundOn ? "关声音" : "开声音";

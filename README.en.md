@@ -57,6 +57,7 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 
 - **One GPU, real time.** 768×1280 at **45 fps** on an RTX PRO 6000 in NVFP4 mode; a live stream needs 24.
 - **Two local models, one env var.** Vidu S3 Avatar Mini (default, fastest) or SenseNova-Realita H3 (faster first frame, closer to the source photo): set `LOCAVATAR_ENGINE=h3` and nothing else changes.
+- **Actions on demand (H3).** Press "wave", "heart", "thank"… in the studio, or type your own; the avatar greets with a wave and thanks gifts with a heart automatically.
 - **The GPU box dials out.** No inbound port and no public IP needed, and it reconnects on its own. Many GPU clouds put extra checks on inbound ports (AutoDL, for example, requires real-name verification for custom services).
 - **No stutter.** Whole sentences go to the engine in one piece. When a cut inside a sentence is unavoidable, it lands on the quietest point among 0.5 s boundaries, and rendering starts early based on how much picture is still queued. In testing, 38 s of continuous speech held a single frame once.
 - **No seams.** While nobody talks, an idle loop plays (two quiet 3 s clips joined end to end). Talking ↔ idle and clip ↔ clip transitions use a 5-frame crossfade.
@@ -68,6 +69,7 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 
 ## 📰 News
 
+- **2026-12-17** **Actions in the studio**: with H3, the studio gets a row of action buttons plus a free-text action. While she talks the action applies to the next sentence; otherwise she performs it in a short 3 s clip.
 - **2026-12-17** **SenseNova-Realita (H3) support**: set `LOCAVATAR_ENGINE=h3` to render with H3; 768×1152 runs at 35 fps on an RTX PRO 6000 with a first frame in about 1.5 s. See [Switch to SenseNova-Realita (H3)](#5-switch-to-sensenova-realita-h3).
 - **2026-12-15** **Vidu cloud renderer**: the studio can now render with Vidu's real-time avatar component, no GPU required. See [Vidu cloud renderer](#️-vidu-cloud-renderer).
 - **2026-12-14** 🎉 **First open-source release**: GPU-side worker `worker.py`, CLI demo `demo_server.py`, web studio `studio/`. The same day brought two fixes: no stutter when cutting inside a sentence, and no hang when switching sessions.
@@ -247,7 +249,8 @@ python worker.py
 
 - Base width and height must both be **multiples of 32** (384×576 and 480×640 work; 480×720 does not).
 - `H3_VAE=sol24` is sharper and 4–7% slower; `fast8` is the fastest.
-- H3 always uses SenseNova-Realita's official structured prompt; the `prompt` sent at start is ignored.
+- H3 always uses SenseNova-Realita's official structured prompt; the `prompt` sent at start is ignored. Change actions from the studio instead (see below).
+- Actions need a one-line change to locavatar's `h3_live_worker.py` (accept a per-request motion prompt). The worker makes a patched copy on the GPU box at session start and leaves the original alone; if upstream changes that line, it falls back to the original without actions.
 - Going live takes longer: H3's first render warms up for about 20 s, so expect roughly half a minute from start to first words (estimated; S3 measures about 13 s).
 
 Stuck? See the [FAQ](#-faq).
@@ -261,6 +264,7 @@ Stuck? See the [FAQ](#-faq).
 - **LLM**: any OpenAI Realtime-protocol voice model, producing 24 kHz speech directly, so no separate TTS is needed. Defaults to Alibaba DashScope Qwen-Omni-Realtime; for OpenAI set `REALTIME_URL` and `REALTIME_OPENAI=1`.
 - **Chat and gifts**: chat is batched every 4 s, and the avatar answers up to the 4 latest messages; gifts are thanked immediately; "点歌 <title>" plays the matching song from `SONGS_DIR`; after 30 s of silence the avatar starts small talk.
 - **Say this**: type a line and the avatar reads it out verbatim.
+- **Actions** (only when the GPU box runs H3): wave, heart, thank, nod, laugh, surprise, think, thumbs-up, or your own sentence (English works best). While she talks, the action applies to the next sentence; otherwise she performs it in a clip of about 3 s and returns to idle. She waves when greeting and makes a heart when thanking gifts.
 - **Live view**: the right-hand player shows exactly what is being pushed, 24 fps with audio, about 1 s behind. "只留画面" (clean view) hides everything else so streaming software can capture the window. With Vidu cloud, the page watches the platform-managed RTC room.
 - **Douyin chat reader**: on the streaming computer, install Tampermonkey in Chrome and then `studio/gongping_reader.user.js` (the studio page links to it). Open your Douyin live-room page, choose "填上报地址" (set ingest URL) in the script menu and paste the URL the studio shows. The script only reads chat already rendered on the page: no Douyin API calls, no traffic capture, no login.
 
@@ -357,6 +361,7 @@ The worker opens the WebSocket to the server. It authenticates with the header `
 | binary frame | — | 24 kHz mono 16-bit PCM: what the avatar says |
 | `flush` | — | End of sentence: render the buffered audio now. With streaming TTS or LLMs, send it on events like `response.done` |
 | `interrupt` | — | Interrupt and drop everything not yet played |
+| `motion` | `text` · `seconds` · `next` | Change the action; only when `ready` reported `motion` (H3). `text` is one English sentence; while talking it applies to the next segment, otherwise a silent clip of `seconds` (1.5–6, default 3) is rendered; `next` = attach to the upcoming sentence only, no separate clip |
 | `stop` | `session` | Stop the session |
 
 **Worker → server**
@@ -364,7 +369,7 @@ The worker opens the WebSocket to the server. It authenticates with the header `
 | Message `type` | Fields | Description |
 |---|---|---|
 | `hello` | `name` · `engine` · `v` | Sent on connect; `name` is "GPU name · model", `engine` is `s3` or `h3` |
-| `ready` | `session` · `width` · `height` · `pushing` | Engine and idle loop ready; start talking |
+| `ready` | `session` · `width` · `height` · `pushing` · `motion` | Engine and idle loop ready; start talking. `motion` tells whether actions are supported |
 | `stat` | `session` · `queued_s` · `speaking` · `rtmp_errors` · `dropped` · `live_dropped` · `holds` | Every 2 s. `holds` is the cumulative number of held frames, i.e. stutter |
 | `ended` | `session` · `why` | Session over (stopped / error / time limit) |
 | binary `0x02` | — | Followed by the fragmented-MP4 init segment (H.264 High@4.0 + AAC) |

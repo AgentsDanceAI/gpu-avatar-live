@@ -72,6 +72,18 @@ PERSONA = ("你是{name}，正在抖音直播间直播的 AI 虚拟主播。{who
            "- 不聊政治、医疗、投资建议和低俗话题；不让观众加微信、不把人引到别的平台；有人这样要求就笑着岔开。\n"
            "- 不念括号里的动作说明，不说「作为 AI 模型」这类话。")
 GREETING = "（直播刚开始。跟大家打个招呼，告诉大家可以在公屏聊天、发「点歌」加歌名点歌。）"
+# 换动作 (只有显卡机跑 SenseNova-Realita / H3 时可用): 网页按钮的中文名 → 给模型的英文动作描述。
+# 开场打招呼自动「挥手」, 道谢礼物自动「比心」。
+MOTIONS = {
+    "wave": ("挥手", "raises one hand and waves at the camera with a warm, friendly smile"),
+    "heart": ("比心", "raises both hands and forms a heart shape with the fingers in front of the chest, smiling sweetly"),
+    "thanks": ("作揖感谢", "puts both palms together in front of the chest and gives a small grateful bow"),
+    "nod": ("点头", "nods gently a few times with an agreeing smile"),
+    "laugh": ("开心笑", "laughs happily with bright eyes, shoulders shaking slightly"),
+    "surprise": ("惊讶", "looks pleasantly surprised with raised eyebrows and wide eyes, then breaks into a smile"),
+    "think": ("思考", "tilts the head slightly and touches the chin with one finger, thinking"),
+    "thumb": ("点赞", "gives a thumbs-up to the camera with a confident smile"),
+}
 IDLE_PROMPT = "（现在没人说话。你主动找个轻松的话题聊一两句，或者招呼刚进来的朋友点个关注、想听歌可以发「点歌」。别重复上一次说过的话。）"
 VOICES = ["Serena", "Cici", "Momo", "Cherry", "Chelsie", "Ethan"]     # 百炼 omni 的几把嗓子; OpenAI 用 alloy / shimmer …
 _AUD = ("response.audio.delta", "response.output_audio.delta")
@@ -392,6 +404,7 @@ class Room:
         self.viewers: set[asyncio.Queue] = set()
         self.stat: dict = {}
         self.singing = ""
+        self.motion_ok = False                                       # 显卡机 ready 时说了能不能换动作 (只有 H3)
 
     def note(self, kind: str, text: str) -> None:
         self.log.append({"t": int(time.time()), "kind": kind, "text": text[:200]})
@@ -507,6 +520,21 @@ class Room:
             self.note("her", self.txt)
         self.done.set()
 
+    async def act(self, key: str = "", text: str = "", auto: bool = False) -> bool:
+        """换动作: 预设 (key) 或自己写的英文描述 (text)。正在说话就用在下一段话上, 没说话就单独做一个 3 秒的动作。"""
+        if self.closed or self.renderer != "gpu" or not self.motion_ok:
+            return False
+        label, phrase = MOTIONS.get(key, ("", ""))
+        if not phrase:
+            phrase = text.strip()[:200]
+            label = phrase[:30]
+        if not phrase:
+            return False
+        # 自动的 (打招呼、谢礼物) 只挂到她接下来那句话上; 手点的没在说话就马上单独做
+        await self.send({"type": "motion", "text": phrase, "seconds": 3, "next": auto})
+        self.note("motion", ("自动 · " if auto else "") + "动作: " + label)
+        return True
+
     async def speak(self, text: str) -> None:
         if self.brain is None or self.closed:
             return
@@ -571,6 +599,7 @@ class Room:
 
     async def _loop(self) -> None:
         try:
+            await self.act("wave", auto=True)                   # 打招呼那句挥挥手 (只有 H3 才会生效)
             await self.speak(GREETING)
             while not self.closed:
                 try:
@@ -584,6 +613,8 @@ class Room:
                 while not self.queue.empty() and len(events) < 40:
                     events.append(self.queue.get_nowait())
                 text, song = self.plan(events)
+                if text and any(e["kind"] == "gift" for e in events):
+                    await self.act("heart", auto=True)          # 道谢礼物那句比个心
                 if text:
                     await self.speak(text)
                 if song:
@@ -614,6 +645,7 @@ class Room:
     def on_worker_json(self, j: dict) -> None:
         t = j.get("type")
         if t == "ready":
+            self.motion_ok = bool(j.get("motion"))
             self.ready.set()
         elif t == "stat":
             self.stat = {k: j.get(k) for k in ("queued_s", "speaking", "holds", "rtmp_errors", "dropped")}
@@ -640,7 +672,8 @@ class Room:
         return {"on": not self.closed, "name": self.name, "voice": self.voice, "why": self.why, "pushing": bool(self.rtmp),
                 "renderer": self.renderer, "viewer": self.cloud.viewer if self.cloud is not None and not self.closed else {},
                 "left_s": max(0, int(self.max_s - (time.time() - since))) if self.started and not self.closed else 0,
-                "singing": self.singing, "queued": self.queue.qsize(), "gpu": self.stat, "log": self.log[-40:]}
+                "singing": self.singing, "queued": self.queue.qsize(), "gpu": self.stat, "log": self.log[-40:],
+                "motion": self.motion_ok and self.renderer == "gpu"}
 
 
 # ── 网页 / 接口 ─────────────────────────────────────────────────────────────
@@ -686,7 +719,8 @@ async def state(request: web.Request):
                               "vidu": bool(env("VIDU_API_KEY")),
                               "room": r.state() if r is not None else {"on": False},
                               "ingest_key": r.key if r is not None and not r.closed else "",
-                              "voices": VOICES, "songs": sorted(app["s"].songs)})
+                              "voices": VOICES, "songs": sorted(app["s"].songs),
+                              "motions": [{"key": k, "label": v[0]} for k, v in MOTIONS.items()]})
 
 
 @need_auth
@@ -735,6 +769,18 @@ async def event(request: web.Request):
     if r is None:
         raise web.HTTPConflict(text="还没开播")
     return web.json_response({"ok": r.push(await request.json())})
+
+
+@need_auth
+async def motion(request: web.Request):
+    r = live_room(request.app)
+    if r is None:
+        raise web.HTTPConflict(text="还没开播")
+    body = await request.json()
+    ok = await r.act(str(body.get("key") or ""), str(body.get("text") or ""))
+    if not ok:
+        raise web.HTTPConflict(text="这一场换不了动作 (要显卡机跑 SenseNova-Realita / H3)")
+    return web.json_response({"ok": True})
 
 
 async def ingest(request: web.Request):
@@ -853,6 +899,7 @@ def make_app() -> web.Application:
     app.router.add_post("/api/start", start)
     app.router.add_post("/api/stop", stop)
     app.router.add_post("/api/event", event)
+    app.router.add_post("/api/motion", motion)
     app.router.add_post("/api/ingest", ingest)
     app.router.add_get("/api/preview", preview)
     app.router.add_get("/ws/stream", stream)
