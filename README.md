@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>一张显卡，开一场 24 小时的实时数字人直播</b><br>
-  把 <a href="https://github.com/locraftapp/locavatar">locavatar</a>（Vidu S3 Avatar Mini 的单卡 C++/CUDA 实现）接成能直播的服务：大模型说话、接弹幕、谢礼物，显卡实时出画面，直接推流到抖音 / B 站 / 视频号，网页里同步看真画面。
+  把 <a href="https://github.com/locraftapp/locavatar">locavatar</a>（Vidu S3 Avatar Mini 和 SenseNova-Realita H3 的单卡 C++/CUDA 实现）接成能直播的服务：大模型说话、接弹幕、谢礼物，显卡实时出画面，直接推流到抖音 / B 站 / 视频号，网页里同步看真画面。
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
   <img src="img/07-studio.png" alt="网页开播台：左边开播设置和弹幕，右边是推出去的真画面" width="860">
 </p>
 
-> **⚠️ 先读许可**：本仓库代码是 MIT，但它驱动的 locavatar 引擎和 Vidu S3 权重各有许可。Vidu S3 社区许可**不覆盖美国、英国、欧盟、韩国**，商用要在界面上标注「Vidu S3」，年收入超过 100 万美元要另签授权。详见 [许可与合规](#️-许可与合规)。
+> **⚠️ 先读许可**：本仓库代码是 MIT，但它驱动的 locavatar 引擎和模型权重各有许可。Vidu S3 社区许可和 MiniMax H3 许可（SenseNova-Realita 的权重）都**不覆盖美国、英国、欧盟、韩国**；商用要在界面上标注「Vidu S3」或「MiniMax H3」；年收入分别超过 100 万美元、2000 万美元要另拿授权。详见 [许可与合规](#️-许可与合规)。
 
 ---
 
@@ -37,7 +37,7 @@
 
 云端的实时数字人 API 按秒计费。以 Vidu 国内站 2026 年 12 月的公开价为例：「实时交互数字人组件版」0.03 元/秒，约合 **108 元/小时**；「实时交互数字人」0.09 元/2 秒，约合 **162 元/小时**。一天播 24 小时，就是两三千元。
 
-Vidu S3 开源了 Avatar Mini 的权重，[locavatar](https://github.com/locraftapp/locavatar) 又把它做成了单卡 C++/CUDA 实现，一张 RTX 5090 出画面就比实时还快。但 locavatar 是「给一段音频，出一段视频」的离线工具，要拿来直播还缺一层：
+Vidu S3 开源了 Avatar Mini 的权重，商汤开源了 SenseNova-Realita（基于 MiniMax H3），[locavatar](https://github.com/locraftapp/locavatar) 又把这两个模型都做成了单卡 C++/CUDA 实现，一张 RTX 5090 出画面就比实时还快。但 locavatar 是「给一段音频，出一段视频」的离线工具，要拿来直播还缺一层：
 
 - 声音是一句一句流式来的，要切成引擎能吃的段，**切在哪里决定了说话卡不卡**；
 - 没人说话时屏幕不能停，要有待机画面，说话和待机之间**不能看出接缝**；
@@ -56,6 +56,7 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 ## ✨ 特点
 
 - **单卡实时**：RTX PRO 6000 上 NVFP4 模式输出 768×1280 达到 **45 fps**，直播只要 24 fps。
+- **两种本地模型，一个环境变量切换**：Vidu S3 Avatar Mini（默认，最快）或 SenseNova-Realita H3（首帧更快、脸更贴近原照片），`LOCAVATAR_ENGINE=h3` 就换，其余流程一模一样。
 - **显卡机主动连出去**：显卡机不用开端口、不用公网 IP，断线自动重连。很多算力平台开对外端口要额外认证，比如 AutoDL 开自定义服务要实名。
 - **说话不卡**：一句话整句交给引擎；必须在句中切时，只切在 0.5 秒整数倍里最安静的那个点；按「屏上还能放多久」提前开画。实测连说 38 秒只停住 1 帧。
 - **看不出接缝**：没人说话时放待机画面（两段 3 秒安静片段首尾相接，循环播放）；说话和待机之间、段和段之间都做 5 帧交叉淡化。
@@ -63,10 +64,11 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 - **换场不卡死**：引擎在独立的进程组里跑，停播时连子进程一起结束；收尾的每一步都有超时，开播、停播不会堵住消息接收。
 - **自带开播台**：大模型直接出声音，能接弹幕、谢礼物、点歌、没人说话时自己找话；附带读抖音公屏的浏览器脚本。
 - **没有显卡也能播**：开播台可以改用 Vidu 云端（实时交互数字人组件版）出画面，平台托管的房间直推抖音。按秒计费，所以停播、到点、进程退出都会先挂断。
-- **合规角标**：画面右下角默认带「AI 生成 · Powered by Vidu S3」。
+- **合规角标**：画面右下角默认带「AI 生成 · Powered by Vidu S3」，用 H3 时自动换成「AI 生成 · Powered by MiniMax H3」。
 
 ## 📰 最新动态
 
+- **2026-12-17** **支持 SenseNova-Realita（H3）**：`LOCAVATAR_ENGINE=h3` 换成 H3 出画面，RTX PRO 6000 上 768×1152 实测 35 fps、首帧约 1.5 秒，详见 [换成 SenseNova-Realita（H3）](#5-换成-sensenova-realitah3)。
 - **2026-12-15** **开播台接入 Vidu 云端**：「谁出画面」可以选 Vidu 实时交互数字人组件版，没有显卡也能开播，详见 [接入 Vidu 云端](#️-接入-vidu-云端)。
 - **2026-12-14** 🎉 **首次开源**：显卡机推流程序 `worker.py`、命令行示例 `demo_server.py`、网页开播台 `studio/`。同一天合进两项改进：句中切段防卡顿；换场时引擎卡死的问题。
 
@@ -94,6 +96,27 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 <p align="center">
   <img src="img/04-demo-frames.jpg" alt="出画面示例" width="49%">
   <img src="img/06-seams.jpg" alt="接缝前后 6 帧：看不出切换" width="49%">
+</p>
+
+### SenseNova-Realita（H3）
+
+用 worker 同款的 live-worker 协议直接压引擎：RTX PRO 6000，同一张形象图配 8 秒中文语音，取第 2、3 次请求的均值（第一次含约 20 秒预热）。「实时倍数」是语音时长除以总耗时（含首帧），**大于 1 才能直播不卡**。
+
+| 底图 | 放大 | 输出 | VAE | 出帧 | 实时倍数 | 首帧 |
+|---|:---:|---|:---:|---:|---:|---:|
+| 480×640 | 1× | 480×640 | fast8 | 41.4 fps | 1.33 | 1.4 秒 |
+| 480×640 | 1× | 480×640 | sol24 | 38.4 fps | 1.24 | 1.5 秒 |
+| **384×576** | **2×** | **768×1152** | **fast8** | **35.5 fps** | **1.15** | **1.5 秒** |
+| 384×576 | 2× | 768×1152 | sol24 | 34.2 fps | 1.12 | 1.5 秒 |
+| 480×640 | 2× | 960×1280 | fast8 | 32.7 fps | 1.06 | 1.7 秒 |
+| 480×640 | 2× | 960×1280 | sol24 | 30.7 fps | 0.99 | 1.8 秒 |
+| 416×640 | 2× | 832×1280 | fast8 | 30.0 fps | 0.99 | 1.7 秒 |
+| 448×672 | 2× | 896×1344 | fast8 | 27.0 fps | 0.89 | 1.9 秒 |
+
+同尺寸（768×1152）下，Vidu S3 约 49 fps、首帧约 2.3 秒；H3 约 35 fps、首帧约 1.5 秒。**要清晰度和余量选 S3，要开口快、脸更像原照片选 H3**；H3 想直播不卡，输出别超过 960×1280。显存占用约 24 GiB。
+
+<p align="center">
+  <img src="img/08-s3-vs-h3.jpg" alt="同一张形象图：左 Vidu S3，右 SenseNova-Realita H3，都是 768×1152" width="70%">
 </p>
 
 ## 🚀 快速开始
@@ -190,6 +213,45 @@ STUDIO_MAX_SECONDS=30 python studio/studio.py        # 先试 30 秒; 正式开�
 
 > `STUDIO_TOKEN`、`REALTIME_API_KEY` 必填；`AVATAR_SECRET`（自建显卡）和 `VIDU_API_KEY`（Vidu 云端）至少配一个，缺了开播台会拒绝启动。放到公网时，请挂在 HTTPS 反向代理（Caddy / Nginx）后面，worker 用 `wss://` 连。
 
+### 5. 换成 SenseNova-Realita（H3）
+
+H3 和 S3 用同一个 locavatar 仓库，编译时打开 H3 就行（不需要 LibTorch）；模型另下，约 37 GiB。
+
+```bash
+cd locavatar
+cmake -S . -B build-sm120a-h3 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.8/bin/nvcc -DCUDAToolkit_ROOT=/usr/local/cuda-12.8 \
+  -DCMAKE_CUDA_ARCHITECTURES=120a \
+  -DLOCAVATAR_BUILD_VIDU_S3=OFF -DLOCAVATAR_BUILD_H3=ON -DLOCAVATAR_BUILD_TESTS=OFF
+cmake --build build-sm120a-h3 --target h3_stream_daemon h3_generate h3_decode -j $(nproc)
+
+# h3_live_worker.py 要 torch（NanoVSR 放大）和 tokenizers 0.22.2 —— 1.0 改了接口，会报 'token_to_id'
+pip install "tokenizers==0.22.2"
+
+# 模型：跳过 25 GiB 的旧版 INT8 文本编码器；只要 RTX PRO 6000 / 5090 用得到的文件，约 37 GiB
+huggingface-cli download locraftapp/h3-realtime --local-dir models/h3-realtime \
+  --include "LICENSE" "README.md" "tokenizer/*" "upscale_models/*" "vae/*" \
+  "diffusion_models/minimax_h3_sensenova_realita_v1_pruned_svdquant_nvfp4.safetensors" \
+  "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_convrot.safetensors"
+```
+
+worker 换个引擎就行，开播台、demo_server 都不用改：
+
+```bash
+AVATAR_SERVER_URL=… AVATAR_SECRET=… \
+LOCAVATAR_ENGINE=h3 \
+LOCAVATAR_SRC=../locavatar \
+LOCAVATAR_BIN=../locavatar/build-sm120a-h3/bin/h3_stream_daemon \
+LOCAVATAR_MODELS=../locavatar/models/h3-realtime \
+H3_VAE=fast8 \
+python worker.py
+```
+
+- 底图宽高都要是 **32 的倍数**（384×576、480×640 可以，480×720 不行）。
+- `H3_VAE=sol24` 画面更清楚，慢 4–7%；`fast8` 最快。
+- H3 固定用 SenseNova-Realita 官方的结构化提示词，开播时传的 `prompt` 不起作用。
+- 开播要多等一会儿：H3 第一次出画面要预热约 20 秒，开播到能说话大约半分钟（S3 约 13 秒）。
+
 遇到问题先看 [常见问题](#-常见问题)。
 
 ## 🎛️ 网页开播台
@@ -236,8 +298,12 @@ STUDIO_MAX_SECONDS=30 python studio/studio.py        # 先试 30 秒; 正式开�
 |---|---|---|
 | `AVATAR_SERVER_URL` | 必填 | 服务器的 WebSocket 地址，比如 `wss://你的域名/worker` |
 | `AVATAR_SECRET` | 必填 | 报到密钥，和服务器那边一样 |
-| `LOCAVATAR_BIN` | `locavatar/build-sm120/bin/vidu_generate` | 编好的引擎 |
-| `LOCAVATAR_MODELS` | `models/avatar-mini-int4` | 模型目录 |
+| `LOCAVATAR_ENGINE` | `s3` | 用哪个模型出画面：`s3` = Vidu S3 Avatar Mini；`h3` = SenseNova-Realita（MiniMax H3） |
+| `LOCAVATAR_BIN` | S3：`locavatar/build-sm120/bin/vidu_generate`<br>H3：`locavatar/build-sm120a-h3/bin/h3_stream_daemon` | 编好的引擎 |
+| `LOCAVATAR_MODELS` | S3：`models/avatar-mini-int4`<br>H3：`models/h3-realtime` | 模型目录 |
+| `LOCAVATAR_SRC` | `locavatar` | 只有 H3 用：locavatar 源码目录，要用里面的 `h3_live_worker.py` |
+| `H3_VAE` | `fast8` | 只有 H3 用：`fast8`（最快）/ `sol24`（更清楚）/ `full` |
+| `LOCAVATAR_PYTHON` | 跑 worker 的 Python | 只有 H3 用：跑 `h3_live_worker.py` 的 Python，要装 torch 和 `tokenizers==0.22.2` |
 | `GPU_WORK` | 系统临时目录 | 工作目录，每场在下面单独建一个子目录 |
 
 ### studio/studio.py（开播台）
@@ -273,10 +339,10 @@ STUDIO_MAX_SECONDS=30 python studio/studio.py        # 先试 30 秒; 正式开�
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-zh-dark.svg">
-  <img alt="架构：开播台网页和抖音直播间网页连到 studio.py；studio.py 和大模型交换文字和语音，把 PCM 发给显卡机 worker.py；worker.py 驱动 vidu_generate，推 RTMP 到直播平台，并把分片 MP4 回传" src="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-zh-light.svg">
+  <img alt="架构：开播台网页和抖音直播间网页连到 studio.py；studio.py 和大模型交换文字和语音，把 PCM 发给显卡机 worker.py；worker.py 驱动 locavatar 引擎（Vidu S3 或 SenseNova-Realita H3），推 RTMP 到直播平台，并把分片 MP4 回传" src="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-zh-light.svg">
 </picture>
 
-- **worker.py** 只认一套很小的协议（见下）：收形象图和 PCM，回分片 MP4、预览和状态。它不关心声音是谁生成的。
+- **worker.py** 只认一套很小的协议（见下）：收形象图和 PCM，回分片 MP4、预览和状态。它不关心声音是谁生成的，也不关心画面是哪个模型出的：S3 的 `vidu_generate --live-worker` 和 H3 的 `h3_live_worker.py` 在标准输入输出上说的是同一套话。
 - **studio.py** 是这套协议的一种用法：大模型负责说什么，它负责把声音喂给显卡机、把画面转给网页。接自己的服务端时，照 `demo_server.py`（约 130 行）写一份就行。
 - **Vidu 云端**走同一套「声音进、画面出」的思路：开播台把同一份 24k PCM 交给 Vidu 组件版，画面由平台渲染、推流。
 - **大模型的 Key 只放在开播台**。显卡机上只有一个报到密钥，租来的机器上不放任何别的 Key。
@@ -299,7 +365,7 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 
 | 消息 `type` | 字段 | 说明 |
 |---|---|---|
-| `hello` | `name` · `v` | 连上就报到，`name` 是显卡名 |
+| `hello` | `name` · `engine` · `v` | 连上就报到。`name` 是「显卡名 · 模型名」，`engine` 是 `s3` 或 `h3` |
 | `ready` | `session` · `width` · `height` · `pushing` | 引擎起好、待机画面备好，可以说话了 |
 | `stat` | `session` · `queued_s` · `speaking` · `rtmp_errors` · `dropped` · `live_dropped` · `holds` | 每 2 秒一次。`holds` 是累计停帧数，也就是「卡」了几帧 |
 | `ended` | `session` · `why` | 这一场结束（停播 / 出错 / 到时长上限） |
@@ -314,7 +380,7 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 <details>
 <summary><b>声音怎么切，说话才不卡</b></summary>
 
-引擎一次吃一个 1–12 秒的音频文件（0.5 秒一档），整段先过主干，再一窗一窗出画面，所以不能边收边画。
+引擎一次吃一个 1–12 秒的音频文件（0.5 秒一档），所以不能边收边画。S3 整段先过主干再一窗一窗出画面，段越长第一窗越晚；H3 按 17 帧一块流式出，首帧稳定在 1.5 秒左右，但只比实时快 1.15 倍。worker 按引擎估「交出去多久出第一窗」和「画得多快」，据此决定什么时候切。
 
 - 收到 `flush`，或者 1.2 秒没有新声音，就算这句说完了，整句交给引擎，只在这一段末尾补静音。
 - 必须在句子中间切的时候（攒到 8 秒、屏上快播空了、空着等了 2.5 秒），只切在 0.5 秒整数倍里最安静的点，不补静音。补了静音，听起来就是话说到一半停一下。
@@ -345,7 +411,11 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 
 ## ❓ 常见问题
 
+- **S3 和 H3 选哪个**：要高清、要余量选 S3（768×1152 约 49 fps，960×1600 也能实时）；要开口快、脸更像原照片选 H3（首帧约 1.5 秒，但 768×1152 只有 35 fps，输出别超过 960×1280）。两个的许可都不覆盖美国、英国、欧盟、韩国。
 - **编译报 `cvt.rn.satfinite.e2m1x2 not supported on sm_120`**：`CMAKE_CUDA_ARCHITECTURES` 写 `120a`，不能写 `120`。
+- **编译 H3 报 `CMake 3.25 or higher is required`**：系统自带的 cmake 太旧，`pip install cmake ninja` 后用 pip 装的那个。
+- **H3 报 `'Tokenizer' object has no attribute 'token_to_id'`**：`pip install "tokenizers==0.22.2"`，1.0 改了接口。
+- **H3 报 `avatar size must be divisible by 32`**：底图宽高都改成 32 的倍数。
 - **编译报 `lock file version 4 requires -Znext-lockfile-bump`**：cargo 太旧，用上面的 rustup 装新版，然后 `source ~/.cargo/env`。
 - **worker 连不上，服务器返回 403**：先查两边的 `AVATAR_SECRET` 是否一致；再查两台机器的时间，相差超过 5 分钟票就会失效，装上 `chrony` 或 `ntpdate` 对一下时。
 - **角标里的中文显示成方块**：装中文字体，`apt-get install -y fonts-wqy-microhei`。
@@ -365,13 +435,19 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 ## ⚖️ 许可与合规
 
 - **本仓库代码**：[MIT](LICENSE)。
-- **locavatar 引擎和 Vidu S3 权重**：不在 MIT 范围内，各有各的许可。Vidu S3 社区许可的要点如下，以原文为准：
+- **locavatar 引擎和模型权重**：不在 MIT 范围内，各有各的许可。要点如下，以原文为准。
+- **Vidu S3 社区许可**：
   - 美国、英国、欧盟、韩国**不在授权范围内**；
   - 商用要在界面上显著标注「**Vidu S3**」，本项目推出去的画面默认带「AI 生成 · Powered by Vidu S3」角标；
   - 年收入超过 100 万美元，要先找授权方另签。
+- **MiniMax H3 许可**（SenseNova-Realita 的权重用的就是它）：
+  - 同样排除欧盟、英国、韩国、美国；
+  - 产品上要写「Powered by MiniMax H3」，界面上显著显示「**MiniMax H3**」，选 H3 时角标默认就是「AI 生成 · Powered by MiniMax H3」；
+  - 年收入超过 2000 万美元，要先拿 MiniMax 的书面授权；
+  - 对外发布的生成内容要清楚标明是机器生成。
 - **直播平台规范**：虚拟人直播请按平台要求标注 AI 生成，并保证有真人实时驱动。
 
-本项目和 Vidu / 生数科技没有关联，也没有得到他们的背书。
+本项目和 Vidu / 生数科技、商汤、MiniMax 都没有关联，也没有得到他们的背书。
 
 ## 💬 交流
 
@@ -386,8 +462,9 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 
 ## 🙏 致谢
 
-- [locavatar](https://github.com/locraftapp/locavatar)：Vidu S3 Avatar Mini 的单卡 C++/CUDA 实现，本项目的引擎。
+- [locavatar](https://github.com/locraftapp/locavatar)：Vidu S3 Avatar Mini 和 SenseNova-Realita H3 的单卡 C++/CUDA 实现，本项目的引擎。
 - Vidu S3 Avatar Mini：开源的数字人模型权重。
+- [SenseNova-Realita](https://github.com/OpenSenseNova/SenseNova-Realita)：基于 [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) 的实时数字人模型。
 - [PyAV](https://github.com/PyAV-Org/PyAV)、[aiohttp](https://github.com/aio-libs/aiohttp)、[websockets](https://github.com/python-websockets/websockets)。
 
 ## ⭐ Star History

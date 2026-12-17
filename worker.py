@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""gpu-avatar-live worker —— 把 locavatar (Vidu S3 Avatar Mini 单卡实现) 变成「能直播的数字人」。
+"""gpu-avatar-live worker —— 把 locavatar 的单卡数字人引擎变成「能直播的数字人」。
+
+两种引擎可选 (LOCAVATAR_ENGINE), 在 stdin / stdout 上说同一套协议, 本脚本其余部分一模一样:
+  · s3 (默认) = Vidu S3 Avatar Mini, `vidu_generate --live-worker`;
+  · h3        = SenseNova-Realita (基于 MiniMax H3), `h3_live_worker.py` 驱动 `h3_stream_daemon`。
 
 跑在显卡机上。它主动用 WebSocket 连你的服务器报到; 服务器发一张形象图开一场, 再源源不断发「数字人要说的话」(PCM);
-它切段交给 `vidu_generate --live-worker` 出画面, 没人说话时放待机画面, 段与段之间交叉淡化, 然后:
+它切段交给引擎出画面, 没人说话时放待机画面, 段与段之间交叉淡化, 然后:
   · 推 RTMP (可以直接填抖音 / B 站 / 视频号的推流地址);
   · 回传分片 MP4 (24 帧带声音), 网页用 MediaSource 直接播;
   · 回传每秒 4 张 JPEG 预览 (浏览器不支持 MediaSource 时用)。
@@ -16,7 +20,7 @@
 机器重启后脚本自己重连。鉴权: 票 = 「到期秒.HMAC-SHA256(密钥, 到期秒)[:32]」放在请求头 X-GPU-Ticket, 5 分钟有效。
 
 协议 (文字帧都是 JSON):
-  本机 → 服务器   {"type":"hello","name":显卡名,"v":1}                 连上就报到
+  本机 → 服务器   {"type":"hello","name":"显卡名 · 引擎名","engine":"s3"|"h3","v":1}   连上就报到
                   {"type":"ready","session","width","height","pushing"} 引擎起好、待机画面备好, 可以说话了
                   {"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped","holds"}   每 2 秒一次
                   {"type":"ended","session","why"}                     这一场结束 (停播 / 出错 / 到上限)
@@ -34,17 +38,28 @@
   说话和待机之间、段与段之间都做 5 帧交叉淡化; 待机画面 = 开场时用两个种子各生成 3 秒安静片段, 首尾淡化接成一圈。
   实测 (RTX PRO 6000): 声音按 2 倍实时进来, 8 秒 + 30 秒两句只停住 1 帧; 按 1 倍实时进来也只停住 1 帧 (切得更碎)。
 
-用法:
+用法 (Vidu S3):
   AVATAR_SERVER_URL=wss://your.server/gpu/worker AVATAR_SECRET=… \
   LOCAVATAR_BIN=/path/to/locavatar/build-sm120/bin/vidu_generate \
   LOCAVATAR_MODELS=/path/to/models/avatar-mini-int4 \
   python worker.py
+用法 (SenseNova-Realita H3):
+  AVATAR_SERVER_URL=… AVATAR_SECRET=… LOCAVATAR_ENGINE=h3 \
+  LOCAVATAR_SRC=/path/to/locavatar \
+  LOCAVATAR_BIN=/path/to/locavatar/build-sm120a-h3/bin/h3_stream_daemon \
+  LOCAVATAR_MODELS=/path/to/models/h3-realtime \
+  H3_VAE=fast8 \
+  python worker.py
 依赖: websockets, numpy, av (PyAV, 带 libx264 / aac), pillow; 中文角标要装中文字体 (fonts-wqy-microhei)。
+  H3 另要 torch 和 tokenizers==0.22.2 (1.0 改了接口, h3_live_worker.py 跑不起来)。底图宽高都要是 32 的倍数。
 本地试跑用同目录的 demo_server.py。
 
-⚠️ 许可: 本脚本 MIT。但它驱动的 locavatar 引擎和 Vidu S3 权重有它们自己的许可 —— Vidu S3 社区许可:
-   美国 / 英国 / 欧盟 / 韩国不在授权范围; 商用要在界面上显著标注「Vidu S3」(推出去的画面默认带「AI 生成 · Powered by Vidu S3」角标);
-   年收入超过 100 万美元要另找授权方签。用之前自己读一遍原文。
+⚠️ 许可: 本脚本 MIT。但它驱动的 locavatar 引擎和模型权重有它们自己的许可, 用之前自己读一遍原文:
+   · Vidu S3 社区许可: 美国 / 英国 / 欧盟 / 韩国不在授权范围; 商用要在界面上显著标注「Vidu S3」
+     (推出去的画面默认带「AI 生成 · Powered by Vidu S3」角标); 年收入超过 100 万美元要另找授权方签。
+   · MiniMax H3 许可 (SenseNova-Realita 权重): 同样排除欧盟 / 英国 / 韩国 / 美国; 产品上要写「Powered by MiniMax H3」、
+     界面上显著显示「MiniMax H3」(选 h3 时角标默认就是「AI 生成 · Powered by MiniMax H3」); 年收入超过 2000 万美元要先拿书面授权;
+     对外发布的生成内容要标明是机器生成。
 """
 from __future__ import annotations
 
@@ -62,10 +77,12 @@ import queue
 import re
 import shutil
 import signal
+import sys
 import tempfile
 import threading
 import time
 import wave
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -92,7 +109,6 @@ MAX_SEG_S = 8.0                      # 一段最长 8 秒 (引擎上限 12); 段
 MIN_SEG_S = 1.5                      # 快播空时至少攒 1.5 秒再切 (太短的段接缝太密)
 IDLE_START_S = 2.5                   # 屏上空着、声音进来得慢: 等了 2.5 秒这句还没完就先画攒到的
 SAFETY_S = 0.5
-RENDER_SPEED = 1.8                   # 引擎出帧是实时的几倍 (PRO 6000 上 384×576 2× 约 2 倍, 留点余量)
 PREVIEW_EVERY = 6                    # 每 6 帧发一张预览 (每秒 4 张)
 PREVIEW_W = 360
 HARD_MAX_S = 4 * 3600                # 服务器那边有每场上限; 这里再兜一道, 防止服务器断了以后一直推
@@ -125,12 +141,76 @@ def write_wav(path: pathlib.Path, pcm: bytes, seconds: float) -> None:
         w.writeframes(data)
 
 
-# ── 引擎 (vidu_generate --live-worker) ─────────────────────────────────────────
+# ── 引擎 (两种, 协议一样: vidu_generate --live-worker / h3_live_worker.py) ─────────────
+
+
+@dataclass(frozen=True)
+class EngineSpec:
+    """用哪个模型出画面。两种引擎在 stdin / stdout 上说的是同一套协议 (ready / frames / done / cancelled),
+    只是起法、速度、许可证要求的角标不一样。"""
+    kind: str                    # s3 = Vidu S3 Avatar Mini; h3 = SenseNova-Realita (基于 MiniMax H3)
+    binary: str                  # s3: vidu_generate; h3: h3_stream_daemon
+    models: str                  # s3: models/avatar-mini-int4; h3: models/h3-realtime
+    src: str = "locavatar"       # h3: locavatar 源码目录 (要用里面的 engines/nvidia/h3/scripts/h3_live_worker.py)
+    vae: str = "fast8"           # h3: fast8 (最快) / sol24 (更清楚, 慢 4–7%)
+    python: str = sys.executable  # h3: 跑 h3_live_worker.py 的 Python (要 torch / pillow / numpy / tokenizers==0.22.2)
+
+    @property
+    def label(self) -> str:
+        return "SenseNova-Realita H3" if self.kind == "h3" else "Vidu S3"
+
+    @property
+    def overlay(self) -> str:
+        # 两家许可证都要求在产品上标出模型名: Vidu S3 社区许可要显著标注「Vidu S3」;
+        # MiniMax H3 许可要写「Powered by MiniMax H3」, 并在界面上显著显示「MiniMax H3」。
+        return "AI 生成 · Powered by MiniMax H3" if self.kind == "h3" else "AI 生成 · Powered by Vidu S3"
+
+    @property
+    def speed(self) -> float:
+        """引擎出帧是实时的几倍, 留了余量。RTX PRO 6000 上 384×576 放大 2 倍: S3 约 2 倍; H3 约 1.15 倍。"""
+        return 1.1 if self.kind == "h3" else 1.8
+
+    def first_window_s(self, seconds: float) -> float:
+        """一段声音交给引擎后多久出第一窗。S3 整段先过主干 (约 0.17 秒/秒) 再出画面; H3 按 17 帧一块流式出, 跟段长关系不大,
+        实测首帧 1.4–1.9 秒。"""
+        return 1.6 if self.kind == "h3" else 0.3 + 0.17 * seconds
+
+    def command(self, image: pathlib.Path, w: int, h: int, upscale: int, prompt: str, out: pathlib.Path) -> list[str]:
+        if w % 32 or h % 32:
+            raise ValueError(f"底图宽高要是 32 的倍数, 收到 {w}x{h}")
+        sr = ["--nanovsr", f"{self.models}/upscale_models/nanovsr_644k_x4.safetensors", "--upscale", "2"] if upscale == 2 else []
+        if self.kind == "h3":
+            script = pathlib.Path(self.src) / "engines/nvidia/h3/scripts/h3_live_worker.py"
+            cmd = [self.python, str(script), "--live-worker", "--model-root", self.models, "--image", str(image),
+                   "--avatar-size", str(w), str(h), "--output", str(out), "--daemon-bin", self.binary, "--h3-vae", self.vae]
+            if self.vae != "fast8":
+                cmd += ["--force-vae"]
+            return cmd + sr                  # H3 固定用 SenseNova-Realita 官方的结构化提示词, 不收自定义 prompt
+        cmd = [self.binary, "--live-worker", "--model-root", self.models, "--image", str(image),
+               "--avatar-size", str(w), str(h), "--output", str(out),
+               "--cache-backbone-nvfp4", "--cache-refiner-nvfp4", "--cache-text-bf16", "--sage-attention", "all"] + sr
+        return cmd + (["--prompt", prompt] if prompt else [])
+
+
+def engine_from_env() -> EngineSpec:
+    kind = (os.environ.get("LOCAVATAR_ENGINE") or "s3").strip().lower()
+    if kind not in ("s3", "h3"):
+        raise SystemExit(f"LOCAVATAR_ENGINE 只能是 s3 或 h3, 收到 {kind!r}")
+    if kind == "h3":
+        vae = (os.environ.get("H3_VAE") or "fast8").strip().lower()
+        if vae not in ("fast8", "sol24", "full"):
+            raise SystemExit(f"H3_VAE 只能是 fast8 / sol24 / full, 收到 {vae!r}")
+        return EngineSpec("h3", os.environ.get("LOCAVATAR_BIN") or "locavatar/build-sm120a-h3/bin/h3_stream_daemon",
+                          os.environ.get("LOCAVATAR_MODELS") or "models/h3-realtime",
+                          src=os.environ.get("LOCAVATAR_SRC") or "locavatar", vae=vae,
+                          python=os.environ.get("LOCAVATAR_PYTHON") or sys.executable)
+    return EngineSpec("s3", os.environ.get("LOCAVATAR_BIN") or "locavatar/build-sm120/bin/vidu_generate",
+                      os.environ.get("LOCAVATAR_MODELS") or "models/avatar-mini-int4")
 
 
 class Engine:
-    def __init__(self, binary: str, models: str, work: pathlib.Path):
-        self.binary, self.models, self.work = binary, models, work
+    def __init__(self, spec: EngineSpec, work: pathlib.Path):
+        self.spec, self.work = spec, work
         self.proc: asyncio.subprocess.Process | None = None
         self.width = self.height = 0
         self.req = 0
@@ -142,13 +222,7 @@ class Engine:
         if nv:
             libs = [str(nv / p) for p in ("cudnn/lib", "cuda_nvrtc/lib", "nvjitlink/lib")] + [str(nv.parent / "torch/lib")]
             env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).rstrip(":")
-        cmd = [self.binary, "--live-worker", "--model-root", self.models, "--image", str(image),
-               "--avatar-size", str(w), str(h), "--output", str(self.work / "engine"),
-               "--cache-backbone-nvfp4", "--cache-refiner-nvfp4", "--cache-text-bf16", "--sage-attention", "all"]
-        if upscale == 2:
-            cmd += ["--nanovsr", f"{self.models}/upscale_models/nanovsr_644k_x4.safetensors", "--upscale", "2"]
-        if prompt:
-            cmd += ["--prompt", prompt]
+        cmd = self.spec.command(image, w, h, upscale, prompt, self.work / "engine")
         errlog = open(self.work / "engine.log", "ab", buffering=0)  # noqa: SIM115  跟着进程活
         self.proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                          stderr=errlog, env=env, limit=1 << 20,
@@ -539,7 +613,7 @@ class Session:
             clips.append(frames)
         self.tl = Timeline(idle_loop(clips))
         W, H = self.engine.width, self.engine.height
-        self.overlay = make_overlay(str(msg.get("overlay") if msg.get("overlay") is not None else "AI 生成 · Powered by Vidu S3"), W)
+        self.overlay = make_overlay(str(msg.get("overlay") if msg.get("overlay") is not None else self.engine.spec.overlay), W)
         self.outs = [RtmpOut(u, W, H) for u in (msg.get("rtmp") or [])[:5] if str(u).startswith("rtmp")]
         self.live = LiveMp4(W, H, self._live_chunk(asyncio.get_running_loop()))
         self.tasks = [asyncio.create_task(self._clock()), asyncio.create_task(self._render()), asyncio.create_task(self._segmenter())]
@@ -574,7 +648,7 @@ class Session:
     def _runway_s(self) -> float:
         """屏上还能连着放多久 —— 已排上时间线的 + 已交给引擎还没排上的, 减去这些还要画多久。"""
         busy = self.tl.busy_s() if self.tl is not None else 0.0
-        return busy + self.pending_s - self.pending_s / RENDER_SPEED
+        return busy + self.pending_s - self.pending_s / self.engine.spec.speed
 
     def _maybe_cut(self) -> None:
         buf = len(self.pcm) / IN_BPS
@@ -582,7 +656,7 @@ class Session:
             self._cut(MAX_SEG_S, "max")
             return
         runway = self._runway_s()
-        need = 0.3 + 0.17 * buf + SAFETY_S             # 这段交出去到出第一窗大约要多久 (主干 ~0.17 秒/秒)
+        need = self.engine.spec.first_window_s(buf) + SAFETY_S   # 这段交出去到出第一窗大约要多久
         if runway > 0.05 and buf >= MIN_SEG_S and runway < need:
             self._cut(buf, "starve")                    # 屏上快播空了: 先画攒到的
         elif runway <= 0.05 and buf >= 1.0 and time.monotonic() - self.utt_t0 >= IDLE_START_S:
@@ -616,7 +690,7 @@ class Session:
     def _submit(self, data: bytes, *, pad: bool, why: str) -> None:
         secs = pad_seconds(len(data)) if pad else len(data) / IN_BPS
         self.pending_s += secs
-        log.info("切段 %.1f 秒 (%s) 屏上还能放 %.1f 秒", secs, why, self._runway_s() - secs + secs / RENDER_SPEED)
+        log.info("切段 %.1f 秒 (%s) 屏上还能放 %.1f 秒", secs, why, self._runway_s() - secs + secs / self.engine.spec.speed)
         self.segs.put_nowait((data, secs))
 
     def interrupt(self) -> None:
@@ -725,8 +799,8 @@ class Session:
 
 
 class Link:
-    def __init__(self, url: str, secret: str, binary: str, models: str, work: pathlib.Path):
-        self.url, self.secret, self.binary, self.models, self.work = url, secret, binary, models, work
+    def __init__(self, url: str, secret: str, spec: EngineSpec, work: pathlib.Path):
+        self.url, self.secret, self.spec, self.work = url, secret, spec, work
         self.ws = None
         self.session: Session | None = None
         self.send_lock = asyncio.Lock()
@@ -765,7 +839,7 @@ class Link:
                                               max_size=24 << 20, ping_interval=20, ping_timeout=40, open_timeout=20) as ws:
                     self.ws = ws
                     backoff = 2
-                    await self.send_json({"type": "hello", "name": gpu_name(), "v": 1})
+                    await self.send_json({"type": "hello", "name": f"{gpu_name()} · {self.spec.label}", "engine": self.spec.kind, "v": 1})
                     log.info("已连上服务器, 待命")
                     await self._serve(ws)
             except Exception as e:  # noqa: BLE001
@@ -817,7 +891,7 @@ class Link:
                 if old_dir != d:
                     shutil.rmtree(old_dir, ignore_errors=True)
             d.mkdir(parents=True, exist_ok=True)
-            self.session = Session(sid, self, Engine(self.binary, self.models, d), d)
+            self.session = Session(sid, self, Engine(self.spec, d), d)
             await self._start(self.session, msg)
 
     async def _start(self, s: Session, msg: dict) -> None:
@@ -842,11 +916,11 @@ def main() -> None:
     secret = os.environ.get("AVATAR_SECRET") or ""
     if not url or not secret:
         raise SystemExit("要配 AVATAR_SERVER_URL (服务器的 WebSocket 地址) 和 AVATAR_SECRET (和服务器共用的密钥)")
-    binary = os.environ.get("LOCAVATAR_BIN") or "locavatar/build-sm120/bin/vidu_generate"
-    models = os.environ.get("LOCAVATAR_MODELS") or "models/avatar-mini-int4"
+    spec = engine_from_env()
     work = pathlib.Path(os.environ.get("GPU_WORK") or tempfile.gettempdir()) / "gpu-avatar"
     work.mkdir(parents=True, exist_ok=True)
-    asyncio.run(Link(url, secret, binary, models, work).run_forever())
+    log.info("引擎 %s: %s (模型 %s)", spec.label, spec.binary, spec.models)
+    asyncio.run(Link(url, secret, spec, work).run_forever())
 
 
 if __name__ == "__main__":

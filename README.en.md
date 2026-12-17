@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Run a 24/7 real-time digital-human live stream on a single GPU</b><br>
-  Turns <a href="https://github.com/locraftapp/locavatar">locavatar</a> (a single-GPU C++/CUDA implementation of Vidu S3 Avatar Mini) into a live-streaming service: an LLM talks, answers chat and thanks gifts; the GPU renders the avatar in real time, pushes RTMP to your live platform, and streams the same picture back to a web page.
+  Turns <a href="https://github.com/locraftapp/locavatar">locavatar</a> (single-GPU C++/CUDA implementations of Vidu S3 Avatar Mini and SenseNova-Realita H3) into a live-streaming service: an LLM talks, answers chat and thanks gifts; the GPU renders the avatar in real time, pushes RTMP to your live platform, and streams the same picture back to a web page.
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
   <img src="img/07-studio.png" alt="Web studio: settings and chat on the left, the live picture being pushed on the right" width="860">
 </p>
 
-> **⚠️ Read the licenses first.** The code in this repo is MIT, but the locavatar engine and the Vidu S3 weights it drives have their own licenses. The Vidu S3 Community License **does not cover the United States, the United Kingdom, the European Union or South Korea**; commercial use must show "Vidu S3" in the UI; organisations with more than US$1M in annual revenue need a separate agreement. See [Licenses & compliance](#️-licenses--compliance).
+> **⚠️ Read the licenses first.** The code in this repo is MIT, but the locavatar engine and the model weights it drives have their own licenses. Neither the Vidu S3 Community License nor the MiniMax H3 license (which covers the SenseNova-Realita weights) **covers the United States, the United Kingdom, the European Union or South Korea**; commercial use must show "Vidu S3" or "MiniMax H3" in the UI; above US$1M (Vidu S3) or US$20M (MiniMax H3) in annual revenue you need separate authorization. See [Licenses & compliance](#️-licenses--compliance).
 
 ---
 
@@ -37,7 +37,7 @@
 
 Cloud real-time digital-human APIs bill by the second. Vidu's China site (public prices, December 2026) charges CNY 0.03/s for its real-time avatar component (about **CNY 108/hour**) and CNY 0.09 per 2 s for its full real-time avatar (about **CNY 162/hour**). Streaming around the clock costs a few thousand CNY a day.
 
-Vidu S3 open-sourced the Avatar Mini weights, and [locavatar](https://github.com/locraftapp/locavatar) turned them into a single-GPU C++/CUDA engine that renders faster than real time on one RTX 5090. But locavatar is an offline tool: audio clip in, video clip out. Going live needs another layer:
+Vidu S3 open-sourced the Avatar Mini weights, SenseTime open-sourced SenseNova-Realita (built on MiniMax H3), and [locavatar](https://github.com/locraftapp/locavatar) turned both into single-GPU C++/CUDA engines that render faster than real time on one RTX 5090. But locavatar is an offline tool: audio clip in, video clip out. Going live needs another layer:
 
 - Speech arrives as a stream and has to be cut into clips the engine accepts. **Where you cut decides whether the avatar stutters.**
 - The picture can never stop: there has to be an idle loop, and the switch between talking and idle **must not show a seam**.
@@ -56,6 +56,7 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 ## ✨ Highlights
 
 - **One GPU, real time.** 768×1280 at **45 fps** on an RTX PRO 6000 in NVFP4 mode; a live stream needs 24.
+- **Two local models, one env var.** Vidu S3 Avatar Mini (default, fastest) or SenseNova-Realita H3 (faster first frame, closer to the source photo): set `LOCAVATAR_ENGINE=h3` and nothing else changes.
 - **The GPU box dials out.** No inbound port and no public IP needed, and it reconnects on its own. Many GPU clouds put extra checks on inbound ports (AutoDL, for example, requires real-name verification for custom services).
 - **No stutter.** Whole sentences go to the engine in one piece. When a cut inside a sentence is unavoidable, it lands on the quietest point among 0.5 s boundaries, and rendering starts early based on how much picture is still queued. In testing, 38 s of continuous speech held a single frame once.
 - **No seams.** While nobody talks, an idle loop plays (two quiet 3 s clips joined end to end). Talking ↔ idle and clip ↔ clip transitions use a 5-frame crossfade.
@@ -63,10 +64,11 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 - **Switching sessions never hangs.** The engine runs in its own process group and is stopped as a group; every teardown step has a timeout, and start/stop never block message handling.
 - **Web studio included.** The LLM speaks directly, answers chat, thanks gifts, sings requested songs and makes small talk when the room is quiet; a userscript reads Douyin's live chat.
 - **No GPU needed, if you prefer.** The studio can render with Vidu's cloud real-time avatar component instead; the managed room pushes straight to Douyin. It is billed per second, so stop, time limit and process exit all hang up first.
-- **Compliance badge.** The pushed picture carries "AI 生成 · Powered by Vidu S3" in the bottom-right corner by default.
+- **Compliance badge.** The pushed picture carries "AI 生成 · Powered by Vidu S3" in the bottom-right corner by default, or "AI 生成 · Powered by MiniMax H3" with H3.
 
 ## 📰 News
 
+- **2026-12-17** **SenseNova-Realita (H3) support**: set `LOCAVATAR_ENGINE=h3` to render with H3; 768×1152 runs at 35 fps on an RTX PRO 6000 with a first frame in about 1.5 s. See [Switch to SenseNova-Realita (H3)](#5-switch-to-sensenova-realita-h3).
 - **2026-12-15** **Vidu cloud renderer**: the studio can now render with Vidu's real-time avatar component, no GPU required. See [Vidu cloud renderer](#️-vidu-cloud-renderer).
 - **2026-12-14** 🎉 **First open-source release**: GPU-side worker `worker.py`, CLI demo `demo_server.py`, web studio `studio/`. The same day brought two fixes: no stutter when cutting inside a sentence, and no hang when switching sessions.
 
@@ -94,6 +96,27 @@ In a live session (RTX PRO 6000, base 384×576 upscaled 2× to 768×1152):
 <p align="center">
   <img src="img/04-demo-frames.jpg" alt="Sample frames" width="49%">
   <img src="img/06-seams.jpg" alt="Six frames around a seam: no visible switch" width="49%">
+</p>
+
+### SenseNova-Realita (H3)
+
+Driven through the same live-worker protocol the worker uses: RTX PRO 6000, one portrait with 8 s of Chinese speech, mean of the 2nd and 3rd requests (the 1st includes about 20 s of warm-up). "Real-time factor" is speech length divided by total time including the first frame; **it must stay above 1 for a stutter-free stream**.
+
+| Base | Upscale | Output | VAE | Render | Real-time factor | First frame |
+|---|:---:|---|:---:|---:|---:|---:|
+| 480×640 | 1× | 480×640 | fast8 | 41.4 fps | 1.33 | 1.4 s |
+| 480×640 | 1× | 480×640 | sol24 | 38.4 fps | 1.24 | 1.5 s |
+| **384×576** | **2×** | **768×1152** | **fast8** | **35.5 fps** | **1.15** | **1.5 s** |
+| 384×576 | 2× | 768×1152 | sol24 | 34.2 fps | 1.12 | 1.5 s |
+| 480×640 | 2× | 960×1280 | fast8 | 32.7 fps | 1.06 | 1.7 s |
+| 480×640 | 2× | 960×1280 | sol24 | 30.7 fps | 0.99 | 1.8 s |
+| 416×640 | 2× | 832×1280 | fast8 | 30.0 fps | 0.99 | 1.7 s |
+| 448×672 | 2× | 896×1344 | fast8 | 27.0 fps | 0.89 | 1.9 s |
+
+At the same 768×1152, Vidu S3 runs at about 49 fps with a first frame in about 2.3 s; H3 runs at about 35 fps with a first frame in about 1.5 s. **Pick S3 for resolution and headroom; pick H3 for a faster first frame and a face closer to the source photo.** For a stutter-free H3 stream, stay at or below 960×1280 output. H3 uses about 24 GiB of VRAM.
+
+<p align="center">
+  <img src="img/08-s3-vs-h3.jpg" alt="Same portrait: Vidu S3 on the left, SenseNova-Realita H3 on the right, both 768×1152" width="70%">
 </p>
 
 ## 🚀 Quick start
@@ -188,6 +211,45 @@ STUDIO_MAX_SECONDS=30 python studio/studio.py        # 30 s trial; drop it for r
 
 > `STUDIO_TOKEN` and `REALTIME_API_KEY` are required, plus at least one of `AVATAR_SECRET` (own GPU) or `VIDU_API_KEY` (Vidu cloud); otherwise the studio refuses to start. On the public internet, put it behind an HTTPS reverse proxy (Caddy / Nginx) and have the worker connect with `wss://`.
 
+### 5. Switch to SenseNova-Realita (H3)
+
+H3 lives in the same locavatar repo; turn it on at build time (no LibTorch needed). The weights are a separate download of about 37 GiB.
+
+```bash
+cd locavatar
+cmake -S . -B build-sm120a-h3 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.8/bin/nvcc -DCUDAToolkit_ROOT=/usr/local/cuda-12.8 \
+  -DCMAKE_CUDA_ARCHITECTURES=120a \
+  -DLOCAVATAR_BUILD_VIDU_S3=OFF -DLOCAVATAR_BUILD_H3=ON -DLOCAVATAR_BUILD_TESTS=OFF
+cmake --build build-sm120a-h3 --target h3_stream_daemon h3_generate h3_decode -j $(nproc)
+
+# h3_live_worker.py needs torch (NanoVSR upscaling) and tokenizers 0.22.2 (1.0 changed the API: 'token_to_id' errors)
+pip install "tokenizers==0.22.2"
+
+# Weights: skip the 25 GiB legacy INT8 text encoder; only the files an RTX PRO 6000 / 5090 uses, about 37 GiB
+huggingface-cli download locraftapp/h3-realtime --local-dir models/h3-realtime \
+  --include "LICENSE" "README.md" "tokenizer/*" "upscale_models/*" "vae/*" \
+  "diffusion_models/minimax_h3_sensenova_realita_v1_pruned_svdquant_nvfp4.safetensors" \
+  "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_convrot.safetensors"
+```
+
+Then point the worker at H3. The studio and the demo server need no changes:
+
+```bash
+AVATAR_SERVER_URL=… AVATAR_SECRET=… \
+LOCAVATAR_ENGINE=h3 \
+LOCAVATAR_SRC=../locavatar \
+LOCAVATAR_BIN=../locavatar/build-sm120a-h3/bin/h3_stream_daemon \
+LOCAVATAR_MODELS=../locavatar/models/h3-realtime \
+H3_VAE=fast8 \
+python worker.py
+```
+
+- Base width and height must both be **multiples of 32** (384×576 and 480×640 work; 480×720 does not).
+- `H3_VAE=sol24` is sharper and 4–7% slower; `fast8` is the fastest.
+- H3 always uses SenseNova-Realita's official structured prompt; the `prompt` sent at start is ignored.
+- Going live takes longer: H3's first render warms up for about 20 s, so expect about half a minute from start to first words (S3: about 13 s).
+
 Stuck? See the [FAQ](#-faq).
 
 ## 🎛️ Web studio
@@ -234,8 +296,12 @@ No GPU, or just want to try it first? The studio can render with Vidu's open-pla
 |---|---|---|
 | `AVATAR_SERVER_URL` | required | Server WebSocket URL, e.g. `wss://your.domain/worker` |
 | `AVATAR_SECRET` | required | Shared secret, same as on the server |
-| `LOCAVATAR_BIN` | `locavatar/build-sm120/bin/vidu_generate` | The engine binary |
-| `LOCAVATAR_MODELS` | `models/avatar-mini-int4` | Weights directory |
+| `LOCAVATAR_ENGINE` | `s3` | Which model renders: `s3` = Vidu S3 Avatar Mini; `h3` = SenseNova-Realita (MiniMax H3) |
+| `LOCAVATAR_BIN` | S3: `locavatar/build-sm120/bin/vidu_generate`<br>H3: `locavatar/build-sm120a-h3/bin/h3_stream_daemon` | The engine binary |
+| `LOCAVATAR_MODELS` | S3: `models/avatar-mini-int4`<br>H3: `models/h3-realtime` | Weights directory |
+| `LOCAVATAR_SRC` | `locavatar` | H3 only: the locavatar source tree, for `h3_live_worker.py` |
+| `H3_VAE` | `fast8` | H3 only: `fast8` (fastest) / `sol24` (sharper) / `full` |
+| `LOCAVATAR_PYTHON` | the worker's Python | H3 only: Python that runs `h3_live_worker.py`; needs torch and `tokenizers==0.22.2` |
 | `GPU_WORK` | system temp dir | Work directory; each session gets its own subdirectory |
 
 ### studio/studio.py (web studio)
@@ -271,7 +337,7 @@ No GPU, or just want to try it first? The studio can render with Vidu's open-pla
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-en-dark.svg">
-  <img alt="Architecture: the studio page and the Douyin live-room page talk to studio.py; studio.py exchanges text and speech with the LLM and sends PCM to worker.py on the GPU box; worker.py drives vidu_generate, pushes RTMP to the platform and streams fragmented MP4 back" src="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-en-light.svg">
+  <img alt="Architecture: the studio page and the Douyin live-room page talk to studio.py; studio.py exchanges text and speech with the LLM and sends PCM to worker.py on the GPU box; worker.py drives a locavatar engine (Vidu S3 or SenseNova-Realita H3), pushes RTMP to the platform and streams fragmented MP4 back" src="https://raw.githubusercontent.com/AgentsDanceAI/gpu-avatar-live/main/docs/architecture-en-light.svg">
 </picture>
 
 - **worker.py** speaks one small protocol (below): it takes a portrait and PCM, and returns fragmented MP4, previews and stats. It does not care who produced the speech.
@@ -297,7 +363,7 @@ The worker opens the WebSocket to the server. It authenticates with the header `
 
 | Message `type` | Fields | Description |
 |---|---|---|
-| `hello` | `name` · `v` | Sent on connect; `name` is the GPU name |
+| `hello` | `name` · `engine` · `v` | Sent on connect; `name` is "GPU name · model", `engine` is `s3` or `h3` |
 | `ready` | `session` · `width` · `height` · `pushing` | Engine and idle loop ready; start talking |
 | `stat` | `session` · `queued_s` · `speaking` · `rtmp_errors` · `dropped` · `live_dropped` · `holds` | Every 2 s. `holds` is the cumulative number of held frames, i.e. stutter |
 | `ended` | `session` · `why` | Session over (stopped / error / time limit) |
@@ -312,7 +378,7 @@ Browsers play it with `MediaSource` using codecs `avc1.640028,mp4a.40.2`. A newl
 <details>
 <summary><b>How speech is cut so the avatar does not stutter</b></summary>
 
-The engine takes one 1–12 s audio file at a time (0.5 s steps); it runs the backbone over the whole clip before producing frames window by window, so it cannot render while audio is still arriving.
+The engine takes one 1–12 s audio file at a time (0.5 s steps), so it cannot render while audio is still arriving. S3 runs the backbone over the whole clip before producing frames window by window, so longer clips start later; H3 streams 17-frame chunks with a steady first frame of about 1.5 s, but only renders 1.15× faster than real time. The worker estimates "time to first window" and "render speed" per engine and cuts accordingly.
 
 - On `flush`, or after 1.2 s without new audio, the sentence is complete: it goes to the engine in one piece, with silence padded only at its end.
 - When a cut inside a sentence is unavoidable (8 s buffered, the screen about to run dry, or 2.5 s of waiting on an empty screen), it lands on the quietest point among 0.5 s boundaries, with no padding. Padding there would sound like a pause mid-sentence.
@@ -343,7 +409,11 @@ The engine runs in its own process group and is stopped as a group, waiting at m
 
 ## ❓ FAQ
 
+- **S3 or H3?** For resolution and headroom, S3 (about 49 fps at 768×1152; 960×1600 still runs in real time). For a faster first frame and a face closer to the source photo, H3 (first frame about 1.5 s, but 35 fps at 768×1152; keep output at or below 960×1280). Neither license covers the US, UK, EU or South Korea.
 - **Build fails with `cvt.rn.satfinite.e2m1x2 not supported on sm_120`**: set `CMAKE_CUDA_ARCHITECTURES` to `120a`, not `120`.
+- **H3 build fails with `CMake 3.25 or higher is required`**: the system cmake is too old; `pip install cmake ninja` and use that one.
+- **H3 fails with `'Tokenizer' object has no attribute 'token_to_id'`**: `pip install "tokenizers==0.22.2"`; 1.0 changed the API.
+- **H3 fails with `avatar size must be divisible by 32`**: make the base width and height multiples of 32.
 - **Build fails with `lock file version 4 requires -Znext-lockfile-bump`**: cargo is too old. Install a newer one with rustup as above, then `source ~/.cargo/env`.
 - **The worker cannot connect and the server returns 403**: check that `AVATAR_SECRET` matches on both sides, then check the clocks. Tickets fail when the two machines are more than 5 minutes apart; sync with `chrony` or `ntpdate`.
 - **CJK text in the badge shows as boxes**: install a CJK font, `apt-get install -y fonts-wqy-microhei`.
@@ -363,13 +433,19 @@ The engine runs in its own process group and is stopped as a group, waiting at m
 ## ⚖️ Licenses & compliance
 
 - **Code in this repo**: [MIT](LICENSE).
-- **locavatar engine and Vidu S3 weights**: not covered by MIT; each has its own license. Key points of the Vidu S3 Community License (the original text prevails):
+- **locavatar engine and model weights**: not covered by MIT; each has its own license. Key points (the original texts prevail):
+- **Vidu S3 Community License**:
   - the United States, the United Kingdom, the European Union and South Korea are **excluded**;
   - commercial use must prominently display "**Vidu S3**" in the UI; this project's pushed picture carries "AI 生成 · Powered by Vidu S3" by default;
   - organisations with more than US$1M in annual revenue must obtain a separate license first.
+- **MiniMax H3 license** (used by the SenseNova-Realita weights):
+  - the European Union, the United Kingdom, South Korea and the United States are likewise **excluded**;
+  - products must state "Powered by MiniMax H3" and prominently display "**MiniMax H3**" in the UI; with H3 the badge defaults to "AI 生成 · Powered by MiniMax H3";
+  - above US$20M in annual revenue you need prior written authorization from MiniMax;
+  - generated content published to the public must be clearly disclosed as machine-generated.
 - **Platform rules**: label virtual-human streams as AI-generated and keep a real person driving them in real time, as your platform requires.
 
-This project is not affiliated with or endorsed by Vidu or ShengShu Technology.
+This project is not affiliated with or endorsed by Vidu / ShengShu Technology, SenseTime or MiniMax.
 
 ## 💬 Community
 
@@ -384,8 +460,9 @@ Issues and PRs are welcome. Protocol changes must update `worker.py`, `demo_serv
 
 ## 🙏 Acknowledgements
 
-- [locavatar](https://github.com/locraftapp/locavatar): the single-GPU C++/CUDA implementation of Vidu S3 Avatar Mini that powers this project.
+- [locavatar](https://github.com/locraftapp/locavatar): the single-GPU C++/CUDA implementations of Vidu S3 Avatar Mini and SenseNova-Realita H3 that power this project.
 - Vidu S3 Avatar Mini: the open digital-human weights.
+- [SenseNova-Realita](https://github.com/OpenSenseNova/SenseNova-Realita): a real-time digital-human model built on [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3).
 - [PyAV](https://github.com/PyAV-Org/PyAV), [aiohttp](https://github.com/aio-libs/aiohttp), [websockets](https://github.com/python-websockets/websockets).
 
 ## ⭐ Star History
