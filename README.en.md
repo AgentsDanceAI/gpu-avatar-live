@@ -248,7 +248,7 @@ python worker.py
 - Base width and height must both be **multiples of 32** (384×576 and 480×640 work; 480×720 does not).
 - `H3_VAE=sol24` is sharper and 4–7% slower; `fast8` is the fastest.
 - H3 always uses SenseNova-Realita's official structured prompt; the `prompt` sent at start is ignored.
-- Going live takes longer: H3's first render warms up for about 20 s, so expect about half a minute from start to first words (S3: about 13 s).
+- Going live takes longer: H3's first render warms up for about 20 s, so expect roughly half a minute from start to first words (estimated; S3 measures about 13 s).
 
 Stuck? See the [FAQ](#-faq).
 
