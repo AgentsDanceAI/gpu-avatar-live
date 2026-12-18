@@ -30,6 +30,10 @@
   .stageCol .stat, .stageCol .tools { width: 100%; justify-content: center; text-align: center; }
   .ctlCol { min-width: 0; }
   button.mic { width: 100%; padding: 12px; font-size: 15px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .chips button { background: #0d0d11; color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+  .chips button:hover { border-color: var(--hot); }
+  .chips button small { color: var(--dim); font-size: 11px; margin-left: 4px; }
   button.mic.on { background: var(--ok); color: #06261d; }
   .stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; align-items: center;
            height: min(80vh, 900px); aspect-ratio: 2 / 3; max-width: 100%; }
@@ -96,15 +100,16 @@
       <div class="card" id="live" hidden>
         <button class="ghost mic" id="mic">🎙 开麦跟她说话</button>
         <label id="micTip">说完停一下她就回; 她说话时你一开口她就停 (戴耳机, 不然她会听到自己的声音)</label>
+        <div id="motionBox" hidden>
+          <label>动作 (点一下就做, 平台约 4 秒做出来; 你说的话、弹幕里提到, 或者送了对应的礼物, 也会自动做)</label>
+          <div class="chips" id="motions"></div>
+          <div class="row"><input id="motionText" placeholder="表里没有的, 自己写: 双手叉腰"><button class="ghost fit" id="motionSend">做</button></div>
+        </div>
         <label>弹幕</label>
         <div class="row"><input id="cUser" placeholder="昵称" class="fit" style="width:96px"><input id="cText" placeholder="说点什么"><button class="ghost fit" id="cSend">发</button></div>
         <label>礼物</label>
+        <div class="chips" id="giftChips"></div>
         <div class="row"><input id="gUser" placeholder="昵称" class="fit" style="width:96px"><input id="gName" value="小心心"><input id="gCount" type="number" min="1" value="1" class="fit" style="width:64px"><button class="ghost fit" id="gSend">送</button></div>
-        <div id="motionBox" hidden>
-          <label id="motionTip">让她做个动作 (弹幕和你说的话里有「挥手、比心、举右手…」也会自动做)</label>
-          <div class="row wrap" id="motions"></div>
-          <div class="row"><input id="motionText" placeholder="自己写: 举起右手 / 双手比个大爱心"><button class="ghost fit" id="motionSend">做</button></div>
-        </div>
         <label>让她照着说</label>
         <div class="row"><input id="sayText" placeholder="原话"><button class="ghost fit" id="saySend">说</button></div>
         <label>读公屏: 开播电脑的浏览器装 Tampermonkey → <a id="ujs" href="/gongping_reader.user.js" style="color:#8fd3ff">装读公屏脚本</a> → 打开自己的抖音直播间网页 → 脚本菜单「填上报地址」粘下面这条</label>
@@ -135,8 +140,11 @@
     if (first) {
       first = false; setVoices(s.voices); setPresets(s.presets || [], s.default_preset);
       if ((s.songs || []).length) $("#cText").placeholder = "说点什么 (发「点歌 歌名」点歌)";
-      $("#motions").innerHTML = (s.motions || []).map((m) => `<button class="ghost fit" data-k="${esc(m.key)}">${esc(m.label)}</button>`).join("");
-      $("#motions").onclick = (e) => { const k = e.target.dataset?.k; if (k) act({ key: k }); };
+      const acts = s.actions || [];
+      $("#motions").innerHTML = acts.map((a) => `<button data-k="${esc(a.key)}" title="${esc(a.gift ? "送「" + a.gift + "」也会做" : "")}">${esc(a.emoji)} ${esc(a.label)}${a.gift ? `<small>🎁${esc(a.gift)}</small>` : ""}</button>`).join("");
+      $("#motions").onclick = (e) => { const k = e.target.closest("button")?.dataset.k; if (k) act({ key: k }); };
+      $("#giftChips").innerHTML = acts.filter((a) => a.gift).map((a) => `<button data-g="${esc(a.gift)}">🎁 ${esc(a.gift)}<small>${esc(a.emoji)}${esc(a.label)}</small></button>`).join("");
+      $("#giftChips").onclick = (e) => { const g = e.target.closest("button")?.dataset.g; if (g) ev({ kind: "gift", user: $("#gUser").value || "一位朋友", gift: g, count: 1 }); };
     }
     const r = s.room, w = s.worker, sel = $("#renderer");
     sel.options[0].disabled = !w.enabled; sel.options[1].disabled = !s.vidu;

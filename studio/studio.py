@@ -96,40 +96,42 @@ MOTIONS = {
     "thumb": ("点赞", "gives a thumbs-up to the camera with a confident smile"),
 }
 # 动作: Vidu 云端按文字做 (type=9, 12-10 实测「比个心」约 4 秒做出来); 显卡机只有 H3 能做, S3 只会跟着说话自然动
-ACT_YES = "- 有人让你做动作 (挥手、比心、举手、点头……)，爽快答应，动作会自己做出来。"
+ACT_YES = "- 你会做这些动作：{acts}。有人让你做其中一个就爽快答应，动作会自己做出来；别的动作就说这个还没学会。"
 ACT_NO = "- 你在画面里只会跟着说话自然地动，做不了指定动作；有人让你做动作，就俏皮地说这个现在还做不到。"
-# 弹幕 / 说话里要她做动作的话 → 交给 Vidu 的动作描述 (认不出来就不做, 别乱动)
-_ACT_PATTERNS = [
-    (r"(把)?(右|左)手(举|抬)(起来|高|一下)?|(举|抬)起?(右|左)手", lambda m: f"举起{(m.group(2) or m.group(6) or '右')}手"),
-    (r"举(个|一下)?手|举起手|抬(个|一下)?手", lambda m: "举起一只手"),
-    (r"挥(挥)?手|招(招)?手|拜拜|再见", lambda m: "对着镜头挥挥手"),
-    (r"比(个|一个)?(心|爱心)", lambda m: "双手在胸前比一个爱心"),
-    (r"点(个|点)?头", lambda m: "点点头"),
-    (r"摇(摇|个)?头", lambda m: "摇摇头"),
-    (r"鞠(个)?躬|作(个)?揖", lambda m: "双手合十鞠躬"),
-    (r"飞(个)?吻", lambda m: "对着镜头飞吻"),
-    (r"眨(个|眨)?眼|wink", lambda m: "眨一下眼睛"),
-    (r"(竖|比)(个)?大拇指|点(个)?赞", lambda m: "对着镜头竖大拇指"),
-    (r"拍(拍)?手|鼓(个)?掌", lambda m: "开心地拍手"),
-    (r"敬(个)?礼", lambda m: "敬个礼"),
-    (r"捂(住)?嘴(笑)?", lambda m: "捂着嘴笑"),
-    (r"(跳|扭)(个|一下|一段)?舞|扭一扭|摇摆", lambda m: "跟着节奏左右轻轻摇摆"),
-    (r"笑一(个|下)", lambda m: "开心地笑"),
+# 动作表: 网页小按钮、礼物、弹幕 / 麦克风里的说法共用这一张 (12-18 他「小按钮直接按, 我知道能做什么就用麦克风说; 弄些小礼物,
+# 一个礼物一个动作, 送礼物 / 麦克风 / 打字都可以做动作」)。Vidu 云端按「描述」做 (type=9, 约 4 秒做出来)。
+# (key, 按钮上的字, 图标, 给 Vidu 的描述, 对应的礼物 (抖音同名礼物 / 网页礼物按钮, 空 = 没有), 认的说法 (正则, 越具体的放越前))
+ACTIONS = [
+    ("right", "举右手", "🙋", "举起右手", "", r"(把)?右手(举|抬)|(举|抬)起?右手"),
+    ("left", "举左手", "🙋", "举起左手", "", r"(把)?左手(举|抬)|(举|抬)起?左手"),
+    ("bigheart", "大爱心", "💗", "双手举过头顶比一个大爱心", "爱你哟", r"大爱心|头上比心"),
+    ("heart", "比心", "🫶", "双手在胸前比一个爱心", "小心心", r"比(个|一个)?心"),
+    ("wave", "挥手", "👋", "对着镜头开心地挥挥手", "抖音", r"挥(挥)?手|招(招)?手|拜拜|再见|举(个|一下)?手|抬(个|一下)?手"),
+    ("kiss", "飞吻", "😘", "对着镜头飞吻", "玫瑰", r"飞(个)?吻"),
+    ("thumb", "点赞", "👍", "对着镜头竖大拇指", "人气票", r"(竖|比)(个)?大拇指|点(个)?赞"),
+    ("clap", "鼓掌", "👏", "开心地拍手鼓掌", "加油鸭", r"拍(拍)?手|鼓(个)?掌"),
+    ("bow", "鞠躬", "🙇", "双手合十鞠躬感谢", "鲜花", r"鞠(个)?躬|作(个)?揖"),
+    ("wink", "眨眼", "😉", "俏皮地眨一下眼睛", "棒棒糖", r"眨(个|眨|一下)?眼|wink|放(个)?电"),
+    ("shy", "捂嘴笑", "🤭", "害羞地捂着嘴笑", "你最好看", r"捂(住)?嘴|害羞"),
+    ("cheers", "干杯", "🍻", "举起手做干杯的动作", "大啤酒", r"干(个)?杯"),
+    ("sway", "摇摆", "💃", "跟着节奏左右轻轻摇摆", "仙女棒", r"(跳|扭)(个|一下|一段)?舞|扭一扭|摇摆|摇一摇"),
+    ("nod", "点头", "🙂", "点点头", "", r"点(个|点|一下)?头"),
+    ("shake", "摇头", "🙅", "摇摇头", "", r"摇(摇|个|一下)?头"),
+    ("salute", "敬礼", "🫡", "敬个礼", "", r"敬(个)?礼"),
 ]
+ACT = {k: {"key": k, "label": lb, "emoji": em, "desc": d, "gift": g} for k, lb, em, d, g, _ in ACTIONS}
+GIFT_ACT = {g: k for k, _, _, _, g, _ in ACTIONS if g}
+_ACT_RE = [(k, re.compile(p)) for k, _, _, _, _, p in ACTIONS]
 
 
 def detect_action(text: str) -> str:
-    """一句话里有没有让她做动作; 有就回给 Vidu 的中文动作描述, 没有回空串。"""
-    for pat, make in _ACT_PATTERNS:
-        if (m := re.search(pat, text or "")):
-            return make(m)
+    """一句话里有没有让她做动作 → 动作表的 key; 没有回空串。"""
+    for k, rx in _ACT_RE:
+        if rx.search(text or ""):
+            return k
     return ""
 
 
-VIDU_MOTIONS = {   # 按钮 → 给 Vidu 的中文动作描述
-    "wave": "对着镜头挥挥手", "heart": "双手在胸前比一个爱心", "thanks": "双手合十鞠躬感谢", "nod": "点点头",
-    "laugh": "开心地笑", "surprise": "惊讶地睁大眼睛然后笑起来", "think": "歪头想一想", "thumb": "对着镜头竖大拇指",
-}
 IDLE_PROMPT = "（现在没人说话。你主动找个轻松的话题聊一两句，或者招呼刚进来的朋友点个关注{sing}。别重复上一次说过的话。）"
 IDLE_SING = "、想听歌可以发「点歌」"
 # 「嗓子」下拉框: 百炼 qwen3.8-omni-flash-realtime 实测能出声的 (2026-12-18 逐个试过; Roy / Jada 这个模型不认)。
@@ -456,6 +458,8 @@ class ViduCloud:
         body = {"model": env("VIDU_MODEL") or "vidu-s3", "resolution": env("VIDU_RESOLUTION") or "720p",
                 "image_uri": f"data:{mime};base64," + base64.b64encode(image).decode(),
                 "persona": persona[:20000], "managed_rtc": {"provider": "artc"}}
+        if env("VIDU_RECORD") == "1":                   # 测试用: 平台录像, 停播后 GET /live/v1/lives/{id}/recording 取
+            body["managed_rtc"]["enable_recording"] = True
         if rtmp:
             body["rtmp_urls"] = rtmp                    # 平台托管的房间才能直推抖音
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
@@ -631,7 +635,7 @@ class Room:
         self.can_sing = bool(songs)
         self.persona = PERSONA.format(name=name, who=who.strip(),
                                       sing=SING_YES.format(songs="".join(f"《{x}》" for x in songs[:30])) if songs else SING_NO,
-                                      act=ACT_YES if renderer == "vidu" else ACT_NO)
+                                      act=ACT_YES.format(acts="、".join(a["label"] for a in ACT.values())) if renderer == "vidu" else ACT_NO)
         self.last_active = time.time()                              # 最近一次有人说话 / 她说完: 冷场计时从这里算
         self.mic_end = 0.0                                          # 开麦: 服务端判定你说完的时刻 (量延迟用)
         self.sid = "s-" + secrets.token_urlsafe(8)
@@ -820,8 +824,8 @@ class Room:
             self.mic_end = time.time()
         elif kind == "heard" and text.strip():
             self.note("mic", "你说: " + text.strip())
-            if (a := detect_action(text)):
-                await self.act(text=a, auto=True)
+            if (k := detect_action(text)):
+                await self.act(k, auto=True)
 
     async def act(self, key: str = "", text: str = "", auto: bool = False) -> bool:
         """换动作: 预设 (key) 或自己写的描述 (text)。
@@ -829,15 +833,17 @@ class Room:
         if self.closed:
             return False
         if self.renderer == "vidu":
-            label = MOTIONS.get(key, ("", ""))[0]
-            phrase = (VIDU_MOTIONS.get(key) or text.strip())[:200]
+            a = ACT.get(key)
+            phrase = (a["desc"] if a else text.strip())[:200]
             if not phrase or self.cloud is None or not await self.cloud.action(phrase):
                 return False
-            self.note("motion", ("自动 · " if auto else "") + "动作: " + (label or phrase[:30]))
+            self.note("motion", ("自动 · " if auto else "") + "动作: " + (f"{a['emoji']} {a['label']}" if a else phrase[:30]))
             return True
         if self.renderer != "gpu" or not self.motion_ok:
             return False
         label, phrase = MOTIONS.get(key, ("", ""))
+        if not phrase and key in ACT:                  # H3 没有英文描述的动作: 用中文描述
+            label, phrase = ACT[key]["label"], ACT[key]["desc"]
         if not phrase:
             phrase = text.strip()[:200]
             label = phrase[:30]
@@ -931,12 +937,7 @@ class Room:
                 while not self.queue.empty() and len(events) < 40:
                     events.append(self.queue.get_nowait())
                 text, song = self.plan(events)
-                if self.renderer == "vidu":
-                    for e in events:
-                        if e["kind"] == "comment" and (a := detect_action(e["text"])):
-                            await self.act(text=a, auto=True)
-                            break
-                if text and any(e["kind"] == "gift" for e in events):
+                if text and self.renderer == "gpu" and any(e["kind"] == "gift" for e in events):
                     await self.act("heart", auto=True)          # 道谢礼物那句比个心
                 if text:
                     await self.speak(text)
@@ -961,6 +962,10 @@ class Room:
             self.queue.put_nowait(item)
         except asyncio.QueueFull:
             return False
+        if self.renderer == "vidu":         # 动作马上发 (平台做出来还要约 4 秒), 回话照常排队
+            k = detect_action(item["text"]) if kind == "comment" else GIFT_ACT.get(item["gift"], "heart") if kind == "gift" else ""
+            if k:
+                asyncio.create_task(self.act(k, auto=True))
         self.note(kind, " ".join(x for x in (item["user"], item["gift"] and f"送 {item['gift']}×{item['count']}", item["text"]) if x))
         return True
 
@@ -1048,6 +1053,7 @@ async def state(request: web.Request):
                               "ingest_key": r.key if r is not None and not r.closed else "",
                               "voices": presets()["voices"] or VOICES, "songs": sorted(app["s"].songs),
                               "presets": [{k: p[k] for k in ("id", "name", "voice", "who", "prompt", "v")} for p in presets()["people"]],
+                              "actions": list(ACT.values()),
                               "default_preset": presets()["default"],
                               "motions": [{"key": k, "label": v[0]} for k, v in MOTIONS.items()]})
 
