@@ -59,6 +59,7 @@ import re
 import secrets
 import threading
 import time
+import wave
 
 from aiohttp import WSMsgType, web
 
@@ -766,6 +767,7 @@ class Room:
         self.last_active = time.time()                              # 最近一次有人说话 / 她说完: 冷场计时从这里算
         self.mic_end = 0.0                                          # 开麦: 服务端判定你说完的时刻 (量延迟用)
         self.mic_peak, self.mic_n, self.mic_t = 0, 0, 0.0           # 开麦: 每 5 秒在日志里记一次收到多少包、最大音量 (听不见时先看这个)
+        self.mic_buf, self.mic_total, self.mic_seg0 = bytearray(), 0, -1   # MIC_DEBUG_DIR: 每句话存一个 wav, 查「说得很清楚却认不出」
         self.txt_acted = False                                      # 她这句话里说到的动作已经做了
         self.last_act = ("", 0.0)                                   # 最近做的动作和时间: 你说的、她答应的是同一个, 只做一次
         self.last_said, self.idle_said = "", []                     # 冷场找话别老说同一句 (12-18 她连着 4 次说同一句)
@@ -971,12 +973,38 @@ class Room:
             log.info("麦克风: 5 秒收到 %d 包, 最大音量 %.0f dBFS%s", self.mic_n, 20 * math.log10(max(self.mic_peak, 1) / 32768),
                      " (几乎静音: 浏览器那头没拿到声音)" if self.mic_peak < 330 else "")
             self.mic_peak, self.mic_n, self.mic_t = 0, 0, time.time()
+        if env("MIC_DEBUG_DIR"):
+            self.mic_buf += pcm
+            self.mic_total += len(pcm)
+            del self.mic_buf[:-24000 * 2 * 15]              # 只留最近 15 秒
         await self.brain.append(pcm)
 
     async def mic_off(self) -> None:
         if self.brain is not None and self.brain.mic and not self.closed:
             await self.brain.set_mic(False)
             self.note("sys", "关麦了")
+
+    def _mic_dump(self) -> None:
+        d = env("MIC_DEBUG_DIR")
+        if not d or self.mic_seg0 < 0:
+            return
+        start = self.mic_seg0 - (self.mic_total - len(self.mic_buf))
+        seg = bytes(self.mic_buf[max(0, start) // 2 * 2:])
+        self.mic_seg0 = -1
+        try:
+            path = pathlib.Path(d)
+            path.mkdir(parents=True, exist_ok=True)
+            f = path / time.strftime("mic-%H%M%S.wav")
+            with wave.open(str(f), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(24000)
+                w.writeframes(seg)
+            for old in sorted(path.glob("mic-*.wav"))[:-30]:   # 最多留 30 句
+                old.unlink()
+            log.info("麦克风这句存了: %s (%.1f 秒)", f.name, len(seg) / 48000)
+        except OSError as e:
+            log.info("存麦克风录音失败: %s", e)
 
     async def interrupt(self) -> None:
         if self.brain is not None:
@@ -991,9 +1019,11 @@ class Room:
         self.last_active = time.time()
         if kind == "speech_started":
             self.mic_end = 0.0
+            self.mic_seg0 = self.mic_total - 24000 * 2 // 2  # 从判定开口前 0.5 秒存
             await self.interrupt()
         elif kind == "speech_stopped":
             self.mic_end = time.time()
+            self._mic_dump()
         elif kind == "heard" and text.strip():
             self.note("mic", "你说: " + text.strip())
             if (k := detect_action(text) or misheard_action(text)):
