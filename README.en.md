@@ -279,7 +279,7 @@ Stuck? See the [FAQ](#-faq).
 - **Live view**: the right-hand player shows exactly what is being pushed, 24 fps with audio, about 1 s behind. "只留画面" (clean view) hides everything else so streaming software can capture the window. With Vidu cloud, the page watches the platform-managed RTC room.
 - **Douyin chat reader**: on the streaming computer, install Tampermonkey in Chrome and then `studio/gongping_reader.user.js` (the studio page links to it). Open your Douyin live-room page, choose "填上报地址" (set ingest URL) in the script menu and paste the URL the studio shows. The script only reads chat already rendered on the page: no Douyin API calls, no traffic capture, no login.
 
-> **Douyin rules**: virtual-human streams must be driven by a real person in real time and labelled as AI-generated. Turn on "内容由 AI 生成" (AI-generated content) on Douyin when you go live. The built-in persona already tells viewers it is an AI streamer when asked.
+> **Douyin rules**: virtual-human streams must be driven by a real person in real time and labelled as AI-generated. Turn on "内容由 AI 生成" (AI-generated content) on Douyin when you go live. The studio adds no rules of its own to the persona: put anything you need (such as saying it is an AI streamer when asked) into the persona text.
 
 ## ☁️ Vidu cloud renderer
 
