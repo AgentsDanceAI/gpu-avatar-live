@@ -70,7 +70,7 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 ## 📰 News
 
 - **2026-12-17** **Large base sizes no longer stall**: the worker estimates engine speed from the base size and, for S3, cuts speech by the speed it measures once live (a 480×800 base is only 1.12× real time on an RTX 5090; the old fixed 1.8× from 384×576 froze the picture mid-speech). The push bitrate scales with frame size, and the studio takes `STUDIO_SIZE`.
-- **2026-12-17** **H3 runs live on a real card**: RTX PRO 6000 at 768×1152, 24 fps with 0 held and 0 dropped frames, 18–26 s from start to first words, about 4.5 s from first audio to lips moving. H3 now takes speech when the engine frees up; a 25 s sentence fed at 1× real time ran only 0.8 s long.
+- **2026-12-17** **H3 runs live on a real card**: RTX PRO 6000 at 768×1152, 24 fps with 0 held and 0 dropped frames, 18–26 s from start to first words, about 4.5 s from first audio to lips moving. H3 now takes speech when the engine frees up; a 25 s sentence fed at 1× real time ran about 1.5 s long (it fades to idle while waiting, no frozen frames). Note that live, the worker buffers about 2.5 s of speech before handing it to H3, so lips start later than with S3 (about 2.75 s).
 - **2026-12-17** **Actions in the studio (experimental)**: with H3, the studio gets a row of action buttons plus a free-text action; while she talks the action applies to the next sentence, otherwise a 3 s clip is rendered. Gestures were not clearly visible in our test frames yet.
 - **2026-12-17** **SenseNova-Realita (H3) support**: set `LOCAVATAR_ENGINE=h3` to render with H3; 768×1152 runs at 35 fps on an RTX PRO 6000 with a first frame in about 1.5 s. See [Switch to SenseNova-Realita (H3)](#5-switch-to-sensenova-realita-h3).
 - **2026-12-15** **Vidu cloud renderer**: the studio can now render with Vidu's real-time avatar component, no GPU required. See [Vidu cloud renderer](#️-vidu-cloud-renderer).
@@ -119,7 +119,7 @@ Driven through the same live-worker protocol the worker uses: RTX PRO 6000, one 
 | 416×640 | 2× | 832×1280 | fast8 | 30.0 fps | 0.99 | 1.7 s |
 | 448×672 | 2× | 896×1344 | fast8 | 27.0 fps | 0.89 | 1.9 s |
 
-At the same 768×1152, Vidu S3 runs at about 49 fps and H3 at about 35 fps. First frame: locavatar's published RTX 5090 numbers are 2.3 s for S3 and 1.25 s for H3; we measured 1.4–1.9 s for H3 on the RTX PRO 6000. **Pick S3 for resolution and headroom; pick H3 for a faster first frame and a face closer to the source photo.** For a stutter-free H3 stream, stay at or below 960×1280 output. H3 uses about 24 GiB of VRAM.
+At the same 768×1152, Vidu S3 runs at about 49 fps and H3 at about 35 fps. First frame: locavatar's published RTX 5090 numbers are 2.3 s for S3 and 1.25 s for H3; we measured 1.4–1.9 s for H3 on the RTX PRO 6000. **Pick S3 for resolution and headroom; pick H3 for a face closer to the source photo** (H3's engine first frame is faster, but live it buffers speech first and measured about 4.5 s to lips, slower than S3). For a stutter-free H3 stream, stay at or below 960×1280 output. H3 uses about 24 GiB of VRAM.
 
 <p align="center">
   <img src="img/08-s3-vs-h3.jpg" alt="Same portrait: Vidu S3 on the left, SenseNova-Realita H3 on the right, both 768×1152" width="70%">
@@ -420,7 +420,7 @@ The engine runs in its own process group and is stopped as a group, waiting at m
 
 ## ❓ FAQ
 
-- **S3 or H3?** For resolution and headroom, S3 (about 49 fps at 768×1152; 960×1600 is fast enough on paper but only 1.1–1.3× real time, and we have not measured it live). For a faster first frame and a face closer to the source photo, H3 (first frame about 1 s sooner than S3, but 35 fps at 768×1152; keep output at or below 960×1280). Neither license covers the US, UK, EU or South Korea.
+- **S3 or H3?** For resolution and headroom, S3 (about 49 fps at 768×1152; 960×1600 is fast enough on paper but only 1.1–1.3× real time, and we have not measured it live). For a face closer to the source photo, H3 (engine first frame about 1 s sooner than S3, but live it buffers speech first and measured about 4.5 s to lips, slower than S3; 35 fps at 768×1152, keep output at or below 960×1280). Neither license covers the US, UK, EU or South Korea.
 - **Build fails with `cvt.rn.satfinite.e2m1x2 not supported on sm_120`**: set `CMAKE_CUDA_ARCHITECTURES` to `120a`, not `120`.
 - **H3 build fails with `CMake 3.25 or higher is required`**: the system cmake is too old; `pip install cmake ninja` and use that one.
 - **H3 fails with `'Tokenizer' object has no attribute 'token_to_id'`**: `pip install "tokenizers==0.22.2"`; 1.0 changed the API.
