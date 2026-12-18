@@ -1005,7 +1005,9 @@ class Session:
         if not text:
             return
         self.next_motion = (text, time.monotonic())
-        busy = self.speaking or bool(self.pcm) or not self.segs.empty() or self.pending_s > 0.05
+        # 还有话攒着没画 → 用在下一段话上; 否则马上单独画一段 (排在屏上正在放的后面)。
+        # 原来「屏上还在放」也算忙、等下一句话, 话一直不来就丢了 (12-18 开场白收尾时点的举右手被后来的飞吻顶掉)
+        busy = bool(self.pcm)
         if not busy and not msg.get("next"):
             secs = min(6.0, max(1.5, float(msg.get("seconds") or 3.0)))
             self.pending_s += secs
