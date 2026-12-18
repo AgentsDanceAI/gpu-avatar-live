@@ -1150,10 +1150,14 @@ async def stop(request: web.Request):
 
 @need_auth
 async def event(request: web.Request):
+    body = await request.json()
+    if body.get("type") == "clientlog":                     # 网页报上来的画面状态 (看 Vidu 画面卡在哪一步)
+        log.info("网页 · %s", str(body.get("text") or "")[:300])
+        return web.json_response({"ok": True})
     r = live_room(request.app)
     if r is None:
         raise web.HTTPConflict(text="还没开播")
-    return web.json_response({"ok": r.push(await request.json())})
+    return web.json_response({"ok": r.push(body)})
 
 
 @need_auth

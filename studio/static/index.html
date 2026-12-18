@@ -118,6 +118,7 @@
         <span class="empty" id="empty">还没开播</span>
       </div>
       <div class="stat" id="stat"></div>
+      <div class="stat" id="rtcStat" hidden></div>
       <div class="row tools" style="margin-top:8px"><button class="ghost fit" id="sound">开声音</button><button class="ghost fit" id="clean">只留画面 (Esc 退出, 给直播伴侣抓窗口用)</button></div>
   </div>
   <div class="gutter" data-g="r" title="拖动调宽窄 (左右一起变)"></div>
@@ -187,27 +188,40 @@
   const loadSdk = () => window.AliRtcEngine ? Promise.resolve() : new Promise((ok, bad) => {
     const el = document.createElement("script"); el.src = RTC_SDK; el.onload = ok; el.onerror = () => bad(new Error("RTC SDK 加载失败")); document.head.appendChild(el);
   });
+  // 看 Vidu 画面的每一步都写在画面下面 + 记到服务端日志 (12-18 他 Mac 上黑屏, 错误被「已开播」盖掉了, 不知道卡在哪)
+  function rlog(m) { $("#rtcStat").hidden = false; $("#rtcStat").textContent = "画面: " + m; api("/api/event", { type: "clientlog", text: m }).catch(() => {}); }
   async function rtcShow(v) {
     $("#rtc").hidden = false; $("#empty").hidden = true;
     if (!v.token || rtc.joining || rtc.token === v.token || rtc.failed === v.token) return;
     rtc.joining = true;
+    const t0 = performance.now(), seen = { users: 0, video: [] };
     try {
       await rtcLeave(true);
+      rlog("加载阿里云 RTC 组件…");
       await loadSdk();
+      rlog("进 RTC 房间…");
       const e = rtc.engine = window.AliRtcEngine.getInstance();
+      for (const n of ["connectionStatusChange", "remoteUserOffLineNotify", "bye", "occurError"])
+        try { e.on(n, (...a) => rlog(`${n} ${JSON.stringify(a).slice(0, 160)}`)); } catch (_e) {}
       await e.setChannelProfile?.("communication");
       await e.setDefaultPublishLocalAudioStream?.(false);
       await e.setDefaultPublishLocalVideoStream?.(false);
       await e.setDefaultSubscribeAllRemoteAudioStreams?.(soundOn);      // 没点「开声音」就不收她的声音, 免得一进房间就外放
       await e.setDefaultSubscribeAllRemoteVideoStreams?.(true);
       try { await e.muteAllRemoteAudioPlaying?.(!soundOn); } catch (_e) {}
-      e.on("remoteUserOnLineNotify", async (u) => { try { await e.subscribe?.(u); } catch (_e) {} });
-      e.on("videoSubscribeStateChanged", (u, _o, st) => { if (st === 3) { try { e.setRemoteViewConfig($("#rtc"), u, 1); say("画面来了", true); } catch (_e) {} } });
+      e.on("remoteUserOnLineNotify", async (u) => { seen.users++; rlog(`她进房间了 (${u})`); try { await e.subscribe?.(u); } catch (err) { rlog("订阅她失败: " + err.message); } });
+      e.on("videoSubscribeStateChanged", (u, _o, st) => {
+        seen.video.push(st);
+        if (st === 3) { try { e.setRemoteViewConfig($("#rtc"), u, 1); rlog(`画面来了 (${Math.round(performance.now() - t0)} 毫秒)`); } catch (err) { rlog("挂画面失败: " + err.message); } }
+      });
       await e.enableLocalVideo?.(false);
-      await e.joinChannel(v.token, v.user_id);
+      await Promise.race([e.joinChannel(v.token, v.user_id), new Promise((_ok, bad) => setTimeout(() => bad(new Error("进房间 15 秒没反应 (网络连不上阿里云 RTC?)")), 15000))]);
       rtc.token = v.token;
+      rlog(`进房间了 (${Math.round(performance.now() - t0)} 毫秒), 等她出画…`);
+      setTimeout(() => { if (rtc.token === v.token && !seen.video.includes(3))
+        rlog(`进房间 12 秒还没画面: 房间里看到她 ${seen.users} 次, 视频订阅状态 [${seen.video.join(",")}], 视频元素 ${$("#rtc").videoWidth}x${$("#rtc").videoHeight}`); }, 12000);
       try { await e.muteAllRemoteAudioPlaying?.(!soundOn); } catch (_e) {}
-    } catch (err) { rtc.failed = v.token; say("看不到画面: " + err.message); await rtcLeave(true); }
+    } catch (err) { rtc.failed = v.token; rlog("看不到画面: " + (err.name || "") + " " + (err.code || "") + " " + err.message); await rtcLeave(true); }
     finally { rtc.joining = false; }
   }
   // ⚠️ AliRtcEngine.getInstance() 是全页面单例: 每场结束都 leave + destroy, 下一场拿到的才是新引擎
