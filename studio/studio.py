@@ -543,6 +543,7 @@ class Room:
         log.info("形象图给显卡机: %d KB (原图 %d KB)", len(self.gpu_image) // 1024, len(self.image) // 1024)
         if self.worker.v >= 2:
             msg["image_url"] = f"image/{self.sid}"
+            msg["image_sha"] = hashlib.sha256(self.gpu_image).hexdigest()[:32]   # 显卡机取过同一张就用本机缓存, 不再下
         else:
             msg["image"] = base64.b64encode(self.gpu_image).decode()
         await self.send(msg)

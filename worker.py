@@ -775,8 +775,14 @@ class Session:
         self.next_motion: tuple[str, float] | None = None   # (英文动作描述, 什么时候点的) —— 用在下一段上, 15 秒没用上就作废
 
     async def start(self, msg: dict) -> None:
+        sha = re.sub(r"[^0-9a-f]", "", str(msg.get("image_sha") or ""))[:32]
+        cache = self.work.parent / "image-cache"
+        hit = cache / f"{sha}.img" if len(sha) == 32 else None
         if msg.get("image"):
             img_bytes = base64.b64decode(msg["image"])
+        elif hit is not None and hit.is_file():
+            img_bytes = hit.read_bytes()                 # 同一张形象图取过了 (预设形象反复用), 不再走网络
+            log.info("形象图用本机缓存 %s", sha[:8])
         else:
             for i in range(3):
                 try:
@@ -787,6 +793,12 @@ class Session:
                     if i == 2:
                         raise
                     await asyncio.sleep(1 + i)
+            if hit is not None and hashlib.sha256(img_bytes).hexdigest()[:32] == sha:
+                with contextlib.suppress(OSError):
+                    cache.mkdir(parents=True, exist_ok=True)
+                    hit.write_bytes(img_bytes)
+                    for old in sorted(cache.glob("*.img"), key=lambda p: p.stat().st_mtime)[:-50]:   # 最多留 50 张 (每张几十 KB)
+                        old.unlink(missing_ok=True)
         ext = ".png" if img_bytes[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
         image = self.work / f"portrait{ext}"
         image.write_bytes(img_bytes)
