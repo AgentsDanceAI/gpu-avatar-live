@@ -101,6 +101,12 @@ MOTIONS = {
 # 动作: Vidu 云端按文字做 (type=9, 12-10 实测「比个心」约 4 秒做出来); 显卡机只有 H3 能做, S3 只会跟着说话自然动
 ACT_YES = "- 你会做这些动作：{acts}。有人让你做其中一个就爽快答应，动作会自己做出来；别的动作就说这个还没学会。"
 ACT_NO = "- 你在画面里只会跟着说话自然地动，做不了指定动作；有人让你做动作，就俏皮地说这个现在还做不到。"
+# Vidu 云端按一句话描述做任何动作 (12-18 他「vidu怎么自然怎么来」「应该会转一圈的」): 不拿动作表限制她, 她答应时说出来, 我们照她的话做
+ACT_VIDU = ("- 你在画面里能做各种肢体动作（转圈、跳舞、比心、举手、叉腰、鞠躬……都行）。有人让你做动作就爽快答应，"
+            "并在回答里说出你要做的动作，比如「好，我转一圈给你看」，动作会自己做出来；别说自己不会。")
+# 她的回答里有没有答应做动作 (动作表认不出来的那些): 用一个快的小文本模型提炼成一句描述, 交给 Vidu 做
+ACT_LLM = ("你判断直播间数字人主播的这句话里有没有答应马上做一个肢体动作。有，就只输出这个动作的简短中文描述"
+           "（15 个字以内，写清楚怎么动，比如「原地慢慢转一圈」「双手叉腰」「跳一小段舞」）；没有或者是拒绝，就只输出：无")
 # 动作表: 网页小按钮、礼物、弹幕 / 麦克风里的说法共用这一张 (12-18 他「小按钮直接按, 我知道能做什么就用麦克风说; 弄些小礼物,
 # 一个礼物一个动作, 送礼物 / 麦克风 / 打字都可以做动作」)。Vidu 云端按「描述」做 (type=9, 约 4 秒做出来)。
 # (key, 按钮上的字, 图标, 给 Vidu 的描述, 对应的礼物 (抖音同名礼物 / 网页礼物按钮, 空 = 没有), 认的说法 (正则, 越具体的放越前))
@@ -126,6 +132,24 @@ ACTIONS = [
 ACT = {k: {"key": k, "label": lb, "emoji": em, "desc": d, "gift": g} for k, lb, em, d, g, _ in ACTIONS}
 GIFT_ACT = {g: k for k, _, _, _, g, _ in ACTIONS if g}
 _ACT_RE = [(k, re.compile(p)) for k, _, _, _, _, p in ACTIONS]
+
+
+async def llm_action(said: str) -> str:
+    """她说的话里答应的动作 → 一句中文描述; 没有回空串。走百炼兼容接口的小模型 (约 0.3~0.6 秒), 出错就当没有。"""
+    import aiohttp
+
+    url = env("ACT_LLM_URL") or "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    body = {"model": env("ACT_LLM_MODEL") or "qwen-flash", "temperature": 0, "max_tokens": 30,
+            "messages": [{"role": "system", "content": ACT_LLM}, {"role": "user", "content": "主播说：" + said[:300]}]}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as s:
+            async with s.post(url, json=body, headers={"Authorization": f"Bearer {env('REALTIME_API_KEY')}"}) as r:
+                j = await r.json(content_type=None)
+        out = str(((j.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip().strip("「」\"'。.")
+    except Exception as e:  # noqa: BLE001
+        log.info("提炼动作失败: %s", type(e).__name__)
+        return ""
+    return "" if not out or out.startswith("无") or len(out) > 30 else out
 
 
 def detect_action(text: str, own: bool = False) -> str:
@@ -724,7 +748,7 @@ class Room:
         self.can_sing = bool(songs)
         self.persona = PERSONA.format(name=name, who=who.strip(),
                                       sing=SING_YES.format(songs="".join(f"《{x}》" for x in songs[:30])) if songs else SING_NO,
-                                      act=ACT_YES.format(acts="、".join(a["label"] for a in ACT.values())) if renderer == "vidu" else ACT_NO)
+                                      act=ACT_VIDU if renderer == "vidu" else ACT_NO)
         self.last_active = time.time()                              # 最近一次有人说话 / 她说完: 冷场计时从这里算
         self.mic_end = 0.0                                          # 开麦: 服务端判定你说完的时刻 (量延迟用)
         self.mic_peak, self.mic_n, self.mic_t = 0, 0, 0.0           # 开麦: 每 5 秒在日志里记一次收到多少包、最大音量 (听不见时先看这个)
@@ -891,9 +915,21 @@ class Room:
         if not self.txt:                                    # 新的一条回答
             self.txt_acted = False
         self.txt += delta
-        if not self.txt_acted and (k := detect_action(self.txt, own=True)):
+        if self.txt_acted:
+            return
+        if k := detect_action(self.txt, own=True):
             self.txt_acted = True                           # 她嘴上答应了就马上做, 不等这句说完
             asyncio.get_running_loop().create_task(self.act(k, auto=True))
+        elif self.renderer == "vidu" and (re.search(r"[。！？!?]", self.txt[3:]) or len(self.txt) >= 14):
+            self.txt_acted = True                           # 动作表里没有的: 第一句说完就让小模型看她答应了什么动作 (Vidu 什么都能做)
+            asyncio.get_running_loop().create_task(self._free_act(self.txt))
+
+    async def _free_act(self, said: str) -> None:
+        t = time.time()
+        desc = await llm_action(said)
+        if desc and not self.closed:
+            log.info("她答应的动作: %s (提炼 %.2f 秒)", desc, time.time() - t)
+            await self.act(text=desc, auto=True)
 
     async def _done(self) -> None:
         self.resp_audio = False
