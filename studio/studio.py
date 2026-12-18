@@ -26,6 +26,8 @@
   REALTIME_API_KEY    大模型的 API Key (必填)
   AVATAR_SECRET       自建显卡用: 和 worker 共用的密钥 (worker 那边是同名环境变量)
   VIDU_API_KEY        Vidu 云端用: Vidu 开放平台的 API Key (platform.vidu.cn 创建)
+  VIDU_API_KEYS       可选, 有好几个 Vidu 号时用: "名字=key,名字=key"。每次开播问一遍各号的积分包, 挑最早到期、余额不少于
+                      VIDU_MIN_CREDITS (默认 60) 的号先用 (快过期的积分先花掉), 这一场最长播到这个号的积分用完为止 (1 积分/秒)
   VIDU_API_URL        可选, 默认 https://api.vidu.cn (国内站)
   VIDU_MODEL / VIDU_RESOLUTION   可选, 默认 vidu-s3 / 720p
   SONGS_DIR           可选: 放几首歌 (任意格式), 文件名 = 歌名, 观众发「点歌 歌名」就唱
@@ -285,8 +287,69 @@ def vidu_base() -> str:
     return (env("VIDU_API_URL") or "https://api.vidu.cn").rstrip("/")
 
 
+def vidu_keys() -> list[tuple[str, str]]:
+    """配了哪些 Vidu 号: VIDU_API_KEYS 的 [(名字, key)…], 再加上 VIDU_API_KEY (没在里面的话)。"""
+    out: list[tuple[str, str]] = []
+    for i, part in enumerate(env("VIDU_API_KEYS").split(",")):
+        name, sep, key = part.strip().partition("=")
+        if not sep:
+            name, key = f"#{i + 1}", name
+        if key.strip():
+            out.append((name.strip()[:16] or f"#{i + 1}", key.strip()))
+    if env("VIDU_API_KEY") and all(k != env("VIDU_API_KEY") for _, k in out):
+        out.append(("默认", env("VIDU_API_KEY")))
+    return out
+
+
+async def vidu_credits(key: str) -> tuple[int, str] | None:
+    """这个号还能用的积分 (各个没用完的包加起来) 和最早到期的那个包的到期时间 (ISO 串, 不知道就是 "")。问不到回 None。"""
+    import aiohttp
+
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as s:
+            async with s.get(vidu_base() + "/ent/v2/credits", params={"show_detail": "true"},
+                             headers={"Authorization": f"Token {key}", "Accept": "*/*"}) as r:
+                if r.status != 200:
+                    return None
+                d = await r.json(content_type=None)
+    except Exception:  # noqa: BLE001
+        return None
+    total, soonest = 0, ""
+    for p in (d or {}).get("packages") or (d or {}).get("credits") or []:
+        if not isinstance(p, dict) or p.get("type", "metered") != "metered":
+            continue
+        left = int(str(p.get("credit_remain", p.get("remain")) or 0) or 0)
+        if left > 0:
+            total += left
+            vt = str(p.get("valid_to") or "")
+            if vt and (not soonest or vt < soonest):
+                soonest = vt
+    return total, soonest
+
+
+async def pick_vidu_key() -> tuple[str, str, int, str]:
+    """挑这一场用哪个号 → (名字, key, 余额, 最早到期)。余额够 VIDU_MIN_CREDITS 的号里最早到期的先用; 都不够就用余额最多的。"""
+    keys = vidu_keys()
+    if len(keys) == 1:
+        info = await vidu_credits(keys[0][1])
+        return keys[0][0], keys[0][1], (info or (0, ""))[0] if info else -1, (info or (0, ""))[1]
+    infos = await asyncio.gather(*(vidu_credits(k) for _, k in keys))
+    rows = [(n, k, i[0], i[1]) for (n, k), i in zip(keys, infos) if i is not None]
+    if not rows:
+        return keys[0][0], keys[0][1], -1, ""                   # 都问不到余额: 用第一个, 让平台自己说
+    need = int(env("VIDU_MIN_CREDITS") or 60)
+    ok = [r for r in rows if r[2] >= need]
+    if ok:
+        return min(ok, key=lambda r: (r[3] or "9999", -r[2]))
+    best = max(rows, key=lambda r: r[2])
+    if best[2] <= 0:
+        raise web.HTTPServiceUnavailable(text="配的 Vidu 号都没积分了")
+    return best
+
+
 class ViduCloud:
-    def __init__(self) -> None:
+    def __init__(self, key: str = "") -> None:
+        self.key = key or env("VIDU_API_KEY")
         self.live_id, self.viewer = "", {}
         self.conn_id = "studio-" + secrets.token_hex(4)
         self.seq = 1
@@ -300,9 +363,8 @@ class ViduCloud:
         self.reaped = False
         self._closing = False
 
-    @staticmethod
-    def _auth() -> dict:
-        return {"Authorization": f"Token {env('VIDU_API_KEY')}"}
+    def _auth(self) -> dict:
+        return {"Authorization": f"Token {self.key}"}       # 建会话、连流、挂断都用同一个号
 
     def _ws_url(self, conn_id: str) -> str:
         return re.sub(r"^http", "ws", vidu_base()) + f"/live/v1/external-lives/{self.live_id}/stream?conn_id={conn_id}"
@@ -556,9 +618,15 @@ class Room:
             raise web.HTTPBadGateway(text="显卡机起不来: " + self.why)
 
     async def _start_vidu(self) -> None:
-        if not env("VIDU_API_KEY"):
+        if not vidu_keys():
             raise web.HTTPServiceUnavailable(text="没配 VIDU_API_KEY")
-        self.cloud = ViduCloud()
+        name, key, left, expires = await pick_vidu_key()
+        if left > 0:      # 1 积分/秒: 这一场最长播到这个号的积分用完 (留 5 秒挂断的余量), 免得播到一半被平台掐断
+            self.max_s = min(self.max_s, max(30, left - 5))
+        why = f"Vidu 用「{name}」号" + (f" (剩 {left} 积分, {expires[:10]} 到期, 这场最长 {self.max_s // 60} 分 {self.max_s % 60} 秒)" if left >= 0 else "")
+        log.info(why)
+        self.note("sys", why)
+        self.cloud = ViduCloud(key)
         try:
             await self.cloud.create(self.image, self.persona, self.rtmp)
             await self.cloud.connect()
@@ -818,7 +886,7 @@ async def state(request: web.Request):
     app, r = request.app, request.app["s"].room
     w = app["s"].worker
     return web.json_response({"worker": {"online": w is not None, "name": w.name if w else "", "enabled": bool(env("AVATAR_SECRET"))},
-                              "vidu": bool(env("VIDU_API_KEY")),
+                              "vidu": bool(vidu_keys()),
                               "room": r.state() if r is not None else {"on": False},
                               "ingest_key": r.key if r is not None and not r.closed else "",
                               "voices": presets()["voices"] or VOICES, "songs": sorted(app["s"].songs),
@@ -847,7 +915,7 @@ async def start(request: web.Request):
         raise web.HTTPBadRequest(text="推流地址要 rtmp:// 开头 (服务器地址 + 串流密钥拼成一条)")
     minutes = min(240, max(1, int(str(form.get("minutes") or "30") or 30)))
     max_s = min(minutes * 60, int(env("STUDIO_MAX_SECONDS") or 4 * 3600))
-    renderer = str(form.get("renderer") or ("vidu" if env("VIDU_API_KEY") and app["s"].worker is None else "gpu"))
+    renderer = str(form.get("renderer") or ("vidu" if vidu_keys() and app["s"].worker is None else "gpu"))
     if renderer not in ("gpu", "vidu"):
         raise web.HTTPBadRequest(text="renderer 只能是 gpu 或 vidu")
     room = Room(app, image=image, name=str(form.get("name") or "小主播")[:20], who=str(form.get("who") or "")[:2000],
@@ -1025,7 +1093,7 @@ def make_app() -> web.Application:
     for k in ("STUDIO_TOKEN", "REALTIME_API_KEY"):
         if not env(k):
             raise SystemExit(f"要配环境变量 {k} (见 studio.py 开头)")
-    if not env("AVATAR_SECRET") and not env("VIDU_API_KEY"):
+    if not env("AVATAR_SECRET") and not vidu_keys():
         raise SystemExit("AVATAR_SECRET (自建显卡) 和 VIDU_API_KEY (Vidu 云端) 至少配一个")
     app = web.Application(client_max_size=16 << 20)
     app["s"] = State()
