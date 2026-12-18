@@ -151,7 +151,8 @@
   }
 
   /* ── 状态 ── */
-  let first = true, soundOn = false;
+  // 12-18 他「默认开声音和开麦啊」: 开播后自动出声、自动开麦 (这一场手动关了麦就不再自动开); 浏览器不让自动出声 / 收音时, 点一下页面就好
+  let first = true, soundOn = true, wasOn = false, blockedSound = false;
   async function refresh() {
     let s;
     try { s = await api("/api/state"); } catch (e) { say("读不到状态: " + e.message); return; }
@@ -172,6 +173,12 @@
     $("#setup").hidden = !!r.on; $("#liveSide").hidden = !r.on;          // 开播后左栏换成弹幕 / 礼物 / 照着说
     if (r.on) { $("#onName").textContent = `在播 · ${r.name || ""}`; $("#onLeft").textContent = `剩 ${mmss(r.left_s || 0)}`; }
     if (!r.on && mic.on) micStop();
+    if (r.on && !wasOn) mic.userOff = false;                 // 新的一场 (或刚打开页面时已经在播): 默认开麦
+    if (r.on && !mic.on && !mic.userOff && !mic.starting) {
+      mic.starting = true;
+      micStart().catch((e) => { say("开不了麦: " + e.message); micStop(); mic.userOff = true; }).finally(() => { mic.starting = false; });
+    }
+    wasOn = !!r.on;
     $("#ingest").value = s.ingest_key ? `${location.origin}/api/ingest?key=${s.ingest_key}` : "";
     const g = r.gpu || {};
     $("#top").textContent = [!w.enabled ? "" : w.online ? `显卡机: ${w.name}` : "显卡机没连上 (worker.py 没在跑?)",
@@ -261,7 +268,9 @@
     if (b.length) {
       const end = b.end(b.length - 1);
       if (v.currentTime < b.start(0) || end - v.currentTime > 1.0) v.currentTime = Math.max(b.start(b.length - 1), end - 0.3);   // 落后超过 1 秒就追到最新
-      if (v.paused) v.play().catch(() => {});
+      if (v.paused) v.play().catch(() => {                   // 浏览器不让带声音自动播: 先静音播着, 点一下页面再出声
+        if (!v.muted) { v.muted = true; blockedSound = true; say("浏览器没让自动出声: 点一下页面任意地方就有声音"); v.play().catch(() => {}); }
+      });
       if (v.currentTime - b.start(0) > 30) { try { sb.remove(b.start(0), v.currentTime - 10); return; } catch (_e) {} }
     }
     if (live.q.length) { try { sb.appendBuffer(live.q.shift()); } catch (_e) { live.q = []; } }
@@ -421,7 +430,7 @@
   async function micStart() {
     mic.stream = await micOpen();
     mic.ctx = new AudioContext({ sampleRate: 24000 });
-    if (mic.ctx.state !== "running") await mic.ctx.resume();
+    if (mic.ctx.state !== "running") mic.ctx.resume().catch(() => {});   // 不等: 刷新后没点过页面时要等点一下才收音
     await mic.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
     const node = new AudioWorkletNode(mic.ctx, "pcm24k"), mute = mic.ctx.createGain();
     mute.gain.value = 0;                                    // 接到输出才会跑, 但音量 0: 不会从喇叭听到自己
@@ -439,7 +448,8 @@
     mic.t0 = Date.now(); mic.loud = 0;
     mic.timer = setInterval(() => {                         // 4 秒一点声音都没有 = 浏览器拿到的是静音: 直接告诉他怎么办
       const tr = mic.stream?.getAudioTracks()[0], name = tr?.label || "麦克风";
-      if (tr?.muted || (!mic.loud && Date.now() - mic.t0 > 4000))
+      if (mic.ctx?.state === "suspended") micTip("点一下页面任意地方, 麦克风才开始收音 (浏览器规定)", true);
+      else if (tr?.muted || (!mic.loud && Date.now() - mic.t0 > 4000))
         micTip(`「${name}」没有声音: 上面换一个麦克风试试; 还不行就打开 系统设置 → 隐私与安全性 → 麦克风, 勾上 Google Chrome, 然后重开 Chrome`, true);
       else micTip(`用的是「${name}」· 说话时上面的条会跳 · 说完停一下她就回; 她说话时你开口她就停 (戴耳机)`);
     }, 1000);
@@ -452,8 +462,14 @@
     try { rtc.engine?.subscribeAllRemoteAudioStreams?.(soundOn); rtc.engine?.muteAllRemoteAudioPlaying?.(!soundOn); } catch (_e) {}
   }
   // 开麦 = 要跟她对话: 顺手把预览的声音打开 (刷新后默认静音, 不开就听不到她回你)
-  $("#mic").onclick = () => (mic.on ? micStop() : (soundOn || setSound(true), micStart().catch((e) => { say("开不了麦: " + e.message); micStop(); })));
+  $("#mic").onclick = () => (mic.on ? (micStop(), mic.userOff = true)
+    : (mic.userOff = false, soundOn || setSound(true), micStart().catch((e) => { say("开不了麦: " + e.message); micStop(); })));
   $("#sound").onclick = () => setSound(!soundOn);
+  setSound(true);
+  addEventListener("pointerdown", () => {                   // 第一次点页面: 补上浏览器拦下的声音和收音
+    if (blockedSound && soundOn) { blockedSound = false; $("#video").muted = false; say("", true); }
+    if (mic.ctx && mic.ctx.state !== "running") mic.ctx.resume().catch(() => {});
+  }, true);
   $("#clean").onclick = () => document.body.classList.add("clean");
   addEventListener("keydown", (e) => { if (e.key === "Escape") document.body.classList.remove("clean"); });
 
