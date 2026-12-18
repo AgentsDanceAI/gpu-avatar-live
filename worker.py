@@ -344,6 +344,7 @@ class Engine:
         self.req = 0
         self.lock = asyncio.Lock()
         self.px = REF_PX                     # 这一场的底图像素数
+        self.steady: Steady | None = None    # 待机片段画好后设上: 之后出的每一窗都拉回同一个亮度 / 颜色
         self.measured: float | None = None   # S3 实测: 每秒画出几秒画面 (含首窗)
         self.first_ratio: float | None = None  # 实测首窗 / 估的首窗
 
@@ -449,6 +450,8 @@ class Engine:
                 rgb = await self.proc.stdout.readexactly(m["rgb_bytes"])
                 pcm = await self.proc.stdout.readexactly(m["pcm_bytes"])
                 arr = np.frombuffer(rgb, dtype=np.uint8).reshape(n, self.height, self.width, 3)
+                if self.steady is not None:                 # 亮度 / 颜色拉回原图 (见 Steady), 放线程里做, 别卡住出帧的时钟
+                    arr = await asyncio.to_thread(self.steady.batch, arr)
                 on_window([(arr[i], pcm[i * FRAME_PCM_BYTES:(i + 1) * FRAME_PCM_BYTES]) for i in range(n)])
                 got += n
 
@@ -537,6 +540,33 @@ class Timeline:
         if i in self.frames:
             return self.frames[i]
         return self.shown(i), SILENT
+
+
+class Steady:
+    """压住引擎出画的亮度 / 颜色漂移。实测 (12-18, 白底粉紫二次元图): 每段从接近原图的亮度开始、越画越暗,
+    3 秒掉 15~19 级; 接回下一段 (待机圈每 3 秒一个接缝、每句话开头) 时猛地一亮 —— 看着就是「一闪一闪」。
+    每帧按 R/G/B 把均值和对比度拉回第一帧 (最接近原图) 的数: 查表做, 768×1152 一帧约 5 毫秒。
+    修正量有上限 (均值 ±25 级, 对比度 0.9~1.1 倍), 比心、挥手这类大动作把画面平均值带偏时不会被硬拉。"""
+
+    def __init__(self, ref: np.ndarray):
+        s = ref[::4, ::4].reshape(-1, 3).astype(np.float32)
+        self.mu, self.sd = s.mean(0), s.std(0) + 1e-3
+        self.x = np.arange(256, dtype=np.float32)
+
+    def __call__(self, rgb: np.ndarray) -> np.ndarray:
+        s = rgb[::4, ::4].reshape(-1, 3).astype(np.float32)
+        mu, sd = s.mean(0), s.std(0) + 1e-3
+        g = np.clip(self.sd / sd, 0.9, 1.1)
+        off = np.clip(self.mu - mu, -25, 25)
+        flat = rgb.reshape(-1, 3)
+        out = np.empty_like(flat)
+        for c in range(3):
+            lut = np.clip((self.x - mu[c]) * g[c] + mu[c] + off[c], 0, 255).astype(np.uint8)
+            out[:, c] = lut[flat[:, c]]
+        return out.reshape(rgb.shape)
+
+    def batch(self, frames) -> list[np.ndarray]:
+        return [self(f) for f in frames]
 
 
 def idle_loop(clips: list[list[np.ndarray]]) -> list[np.ndarray]:
@@ -811,6 +841,9 @@ class Session:
             frames: list[np.ndarray] = []
             await self.engine.render(IDLE_S, None, seed, lambda win, fs=frames: fs.extend(rgb for rgb, _ in win))
             clips.append(frames)
+        if os.environ.get("STEADY", "1") != "0" and clips and clips[0]:
+            self.engine.steady = Steady(clips[0][0])        # 以第一帧 (最接近原图) 为准, 待机圈和之后每句话都拉回这个亮度
+            clips = [await asyncio.to_thread(self.engine.steady.batch, c) for c in clips]
         self.tl = Timeline(idle_loop(clips))
         W, H = self.engine.width, self.engine.height
         self.overlay = make_overlay(str(msg.get("overlay") if msg.get("overlay") is not None else self.engine.spec.overlay), W)

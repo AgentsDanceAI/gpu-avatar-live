@@ -22,12 +22,17 @@
   button.act { background: var(--hot); color: #fff; border: 0; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; }
   button.ghost { background: none; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; }
   button:disabled { opacity: .45; cursor: default; }
-  .stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; align-items: center; min-height: 420px; }
-  .stage video, .stage img { height: min(78vh, 900px); max-width: 100%; background: #000; object-fit: contain; }
+  /* 右边: 画面 (竖屏 2:3) 和操作区并排, 弹幕 / 礼物 / 照着说就在画面旁边 */
+  .liveRow { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  .stageCol { flex: 0 0 auto; max-width: 100%; }
+  .ctlCol { flex: 1 1 300px; min-width: 280px; }
+  .stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; align-items: center;
+           height: min(80vh, 900px); aspect-ratio: 2 / 3; max-width: 100%; }
+  .stage video, .stage img { width: 100%; height: 100%; background: #000; object-fit: contain; }
   .stage .empty { color: var(--dim); }
   .stat { color: var(--dim); font-size: 12px; margin-top: 8px; min-height: 18px; }
   .stat b { color: var(--ok); font-weight: 600; }
-  .log { margin-top: 12px; max-height: 260px; overflow: auto; font-size: 12px; color: var(--dim); }
+  .log { margin-top: 12px; max-height: 46vh; overflow: auto; font-size: 12px; color: var(--dim); }
   .log div { padding: 2px 0; border-bottom: 1px dashed #24242c; }
   .log .her { color: var(--ink); }
   .log .gift { color: #ffc24b; }
@@ -38,10 +43,9 @@
   .presets button.on { border-color: var(--hot); color: var(--ink); }
   .presets img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; display: block; margin-bottom: 2px; background: #0d0d11; }
   [hidden] { display: none !important; }
-  body.clean header, body.clean .side, body.clean .stat, body.clean .log, body.clean .tools { display: none; }
-  body.clean main { display: block; padding: 0; }
-  body.clean .stage { border-radius: 0; min-height: 100vh; }
-  body.clean .stage video, body.clean .stage img { height: 100vh; }
+  body.clean header, body.clean .side, body.clean .stat, body.clean .log, body.clean .tools, body.clean .ctlCol { display: none; }
+  body.clean main, body.clean .liveRow { display: block; padding: 0; }
+  body.clean .stage { border-radius: 0; height: 100vh; width: 100vw; aspect-ratio: auto; }
 </style>
 
 <header>
@@ -68,33 +72,37 @@
       <label>最长开多久 (分钟)</label><input id="minutes" type="number" min="1" max="240" value="30">
       <div class="row" style="margin-top:12px"><button class="act" id="start">开播</button><button class="ghost" id="stop" disabled>停播</button></div>
     </div>
-    <div class="card" id="live" hidden style="margin-top:12px">
-      <label>弹幕</label>
-      <div class="row"><input id="cUser" placeholder="昵称" class="fit" style="width:96px"><input id="cText" placeholder="说点什么 (发「点歌 歌名」点歌)"><button class="ghost fit" id="cSend">发</button></div>
-      <label>礼物</label>
-      <div class="row"><input id="gUser" placeholder="昵称" class="fit" style="width:96px"><input id="gName" value="小心心"><input id="gCount" type="number" min="1" value="1" class="fit" style="width:64px"><button class="ghost fit" id="gSend">送</button></div>
-      <div id="motionBox" hidden>
-        <label>让她做个动作 (SenseNova-Realita / H3; 正在说话就用在下一句上)</label>
-        <div class="row wrap" id="motions"></div>
-        <div class="row"><input id="motionText" placeholder="自己写 (英文更准): waves both hands excitedly"><button class="ghost fit" id="motionSend">做</button></div>
-      </div>
-      <label>让她照着说</label>
-      <div class="row"><input id="sayText" placeholder="原话"><button class="ghost fit" id="saySend">说</button></div>
-      <label>读公屏: 开播电脑的浏览器装 Tampermonkey → <a id="ujs" href="/gongping_reader.user.js" style="color:#8fd3ff">装读公屏脚本</a> → 打开自己的抖音直播间网页 → 脚本菜单「填上报地址」粘下面这条</label>
-      <div class="row"><input id="ingest" readonly><button class="ghost fit" id="copy">复制</button></div>
-    </div>
   </div>
 
-  <div>
-    <div class="stage">
-      <video id="video" autoplay playsinline muted hidden></video>
-      <video id="rtc" autoplay playsinline muted hidden></video>
-      <img id="img" alt="" hidden>
-      <span class="empty" id="empty">还没开播</span>
+  <div class="liveRow">
+    <div class="stageCol">
+      <div class="stage">
+        <video id="video" autoplay playsinline muted hidden></video>
+        <video id="rtc" autoplay playsinline muted hidden></video>
+        <img id="img" alt="" hidden>
+        <span class="empty" id="empty">还没开播</span>
+      </div>
+      <div class="stat" id="stat"></div>
+      <div class="row tools" style="margin-top:8px"><button class="ghost fit" id="sound">开声音</button><button class="ghost fit" id="clean">只留画面 (Esc 退出, 给直播伴侣抓窗口用)</button></div>
     </div>
-    <div class="stat" id="stat"></div>
-    <div class="row tools" style="margin-top:8px"><button class="ghost fit" id="sound">开声音</button><button class="ghost fit" id="clean">只留画面 (Esc 退出, 给直播伴侣抓窗口用)</button></div>
-    <div class="log" id="log"></div>
+    <div class="ctlCol">
+      <div class="card" id="live" hidden>
+        <label>弹幕</label>
+        <div class="row"><input id="cUser" placeholder="昵称" class="fit" style="width:96px"><input id="cText" placeholder="说点什么"><button class="ghost fit" id="cSend">发</button></div>
+        <label>礼物</label>
+        <div class="row"><input id="gUser" placeholder="昵称" class="fit" style="width:96px"><input id="gName" value="小心心"><input id="gCount" type="number" min="1" value="1" class="fit" style="width:64px"><button class="ghost fit" id="gSend">送</button></div>
+        <div id="motionBox" hidden>
+          <label>让她做个动作 (SenseNova-Realita / H3; 正在说话就用在下一句上)</label>
+          <div class="row wrap" id="motions"></div>
+          <div class="row"><input id="motionText" placeholder="自己写 (英文更准): waves both hands excitedly"><button class="ghost fit" id="motionSend">做</button></div>
+        </div>
+        <label>让她照着说</label>
+        <div class="row"><input id="sayText" placeholder="原话"><button class="ghost fit" id="saySend">说</button></div>
+        <label>读公屏: 开播电脑的浏览器装 Tampermonkey → <a id="ujs" href="/gongping_reader.user.js" style="color:#8fd3ff">装读公屏脚本</a> → 打开自己的抖音直播间网页 → 脚本菜单「填上报地址」粘下面这条</label>
+        <div class="row"><input id="ingest" readonly><button class="ghost fit" id="copy">复制</button></div>
+      </div>
+      <div class="log" id="log"></div>
+    </div>
   </div>
 </main>
 
@@ -118,6 +126,7 @@
     try { s = await api("/api/state"); } catch (e) { say("读不到状态: " + e.message); return; }
     if (first) {
       first = false; setVoices(s.voices); setPresets(s.presets || [], s.default_preset);
+      if ((s.songs || []).length) $("#cText").placeholder = "说点什么 (发「点歌 歌名」点歌)";
       $("#motions").innerHTML = (s.motions || []).map((m) => `<button class="ghost fit" data-k="${esc(m.key)}">${esc(m.label)}</button>`).join("");
       $("#motions").onclick = (e) => { const k = e.target.dataset?.k; if (k) act({ key: k }); };
     }

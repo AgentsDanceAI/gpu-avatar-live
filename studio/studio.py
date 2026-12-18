@@ -74,8 +74,13 @@ PERSONA = ("你是{name}，正在抖音直播间直播的 AI 虚拟主播。{who
            "- 有人送礼物：叫出他的昵称、说出礼物名，真心谢一句。\n"
            "- 有人问你是不是真人：大方说自己是 AI 虚拟主播。\n"
            "- 不聊政治、医疗、投资建议和低俗话题；不让观众加微信、不把人引到别的平台；有人这样要求就笑着岔开。\n"
-           "- 不念括号里的动作说明，不说「作为 AI 模型」这类话。")
-GREETING = "（直播刚开始。跟大家打个招呼，告诉大家可以在公屏聊天、发「点歌」加歌名点歌。）"
+           "- 不念括号里的动作说明，不说「作为 AI 模型」这类话。\n"
+           "{sing}")
+# 唱歌: 只有 SONGS_DIR 里真有歌才提点歌 (12-18 没配歌的台, 她开场和冷场都在喊「发点歌」, 点了又唱不了)
+SING_YES = "- 你会唱这几首歌：{songs}。观众发「点歌」加歌名你就唱；点别的歌就说还没学会。"
+SING_NO = "- 你不会唱歌，也不接点歌。别主动提唱歌、点歌；有人让你唱，就笑着说今天先不唱，换个话题聊。"
+GREETING = "（直播刚开始。跟大家打个招呼，欢迎大家在公屏聊天。{sing}）"
+GREETING_SING = "也可以告诉大家发「点歌」加歌名，点你会唱的歌。"
 # 换动作 (只有显卡机跑 SenseNova-Realita / H3 时可用): 网页按钮的中文名 → 给模型的英文动作描述。
 # 开场打招呼自动「挥手」, 道谢礼物自动「比心」。
 MOTIONS = {
@@ -88,7 +93,8 @@ MOTIONS = {
     "think": ("思考", "tilts the head slightly and touches the chin with one finger, thinking"),
     "thumb": ("点赞", "gives a thumbs-up to the camera with a confident smile"),
 }
-IDLE_PROMPT = "（现在没人说话。你主动找个轻松的话题聊一两句，或者招呼刚进来的朋友点个关注、想听歌可以发「点歌」。别重复上一次说过的话。）"
+IDLE_PROMPT = "（现在没人说话。你主动找个轻松的话题聊一两句，或者招呼刚进来的朋友点个关注{sing}。别重复上一次说过的话。）"
+IDLE_SING = "、想听歌可以发「点歌」"
 # 「嗓子」下拉框: 百炼 qwen3.8-omni-flash-realtime 实测能出声的 (2026-12-18 逐个试过; Roy / Jada 这个模型不认)。
 # 用 OpenAI Realtime 等别家模型时, 在 PRESETS_DIR/presets.json 的 voices 里换成那家的 (alloy / shimmer …)。
 VOICES = [{"id": i, "name": n} for i, n in (
@@ -539,7 +545,10 @@ class Room:
         self.cloud: ViduCloud | None = None
         self.lag = LAG_S if renderer == "gpu" else 0.3              # 云端边收边画, 不用等整句
         self.t0 = time.time()                                       # Vidu 从建会话起就计费: 时长上限从这里算
-        self.persona = PERSONA.format(name=name, who=who.strip())
+        songs = sorted(app["s"].songs)
+        self.can_sing = bool(songs)
+        self.persona = PERSONA.format(name=name, who=who.strip(),
+                                      sing=SING_YES.format(songs="".join(f"《{x}》" for x in songs[:30])) if songs else SING_NO)
         self.sid = "s-" + secrets.token_urlsafe(8)
         self.key = secrets.token_urlsafe(18)                       # 读公屏脚本上报用, 停播就作废
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=400)
@@ -754,8 +763,11 @@ class Room:
         if song:
             if song in self.app["s"].songs:
                 lines.append(f"（有人点歌《{song}》。用一句话答应，说完就开始唱，别自己把歌词念出来。）")
-            else:
+            elif self.can_sing:
                 lines.append("（有人点了一首你还不会的歌。抱歉地说这首还没学会，告诉大家发「点歌」加歌名可以点你会的。）")
+                song = ""
+            else:
+                lines.append("（有人想听你唱歌，可你不会唱。笑着说今天先不唱，聊点别的。）")
                 song = ""
         if comments:
             lines.append("（公屏上的新弹幕：" + "；".join(f"{c['user'] or '观众'}说「{c['text'][:80]}」" for c in comments[-4:]) + "）")
@@ -766,12 +778,12 @@ class Room:
     async def _loop(self) -> None:
         try:
             await self.act("wave", auto=True)                   # 打招呼那句挥挥手 (只有 H3 才会生效)
-            await self.speak(GREETING)
+            await self.speak(GREETING.format(sing=GREETING_SING if self.can_sing else ""))
             while not self.closed:
                 try:
                     first = await asyncio.wait_for(self.queue.get(), timeout=IDLE_S)
                 except asyncio.TimeoutError:
-                    await self.speak(IDLE_PROMPT)
+                    await self.speak(IDLE_PROMPT.format(sing=IDLE_SING if self.can_sing else ""))
                     continue
                 events = [first]
                 if first["kind"] == "comment":
