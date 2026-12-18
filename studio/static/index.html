@@ -386,10 +386,25 @@
     try { mic.ctx?.close(); } catch (_e) {}
     mic.ctx = null; micUi();
   }
+  // 投屏 / 录屏软件装的虚拟声卡 (Cast Audio、BlackHole…) 常被设成系统默认输入, 它不出声音
+  const VIRTUAL = /virtual|虚拟|blackhole|soundflower|loopback|zoomaudio|teams audio|cast audio/i;
+  async function micOpen() {
+    const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, gum = (audio) => navigator.mediaDevices.getUserMedia({ audio });
+    const dev = localStorage.getItem("studio.micDev");
+    if (dev) {                                              // 选过就必须用它 (写 ideal 时 Chrome 照样给默认设备, 切不过去)
+      try { return await gum({ ...base, deviceId: { exact: dev } }); }
+      catch (e) { if (e.name !== "OverconstrainedError" && e.name !== "NotFoundError") throw e; localStorage.removeItem("studio.micDev"); }
+    }
+    let s = await gum(base);
+    if (VIRTUAL.test(s.getAudioTracks()[0]?.label || "")) { // 默认是虚拟声卡: 换成真麦克风, 自带的优先
+      const real = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput" && !["default", "communications"].includes(d.deviceId) && !VIRTUAL.test(d.label));
+      const pick = real.find((d) => /built-in|内建|内置/i.test(d.label)) || real[0];
+      if (pick) { s.getTracks().forEach((t) => t.stop()); s = await gum({ ...base, deviceId: { exact: pick.deviceId } }); }
+    }
+    return s;
+  }
   async function micStart() {
-    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, dev = localStorage.getItem("studio.micDev");
-    if (dev) audio.deviceId = { ideal: dev };
-    mic.stream = await navigator.mediaDevices.getUserMedia({ audio });
+    mic.stream = await micOpen();
     mic.ctx = new AudioContext({ sampleRate: 24000 });
     if (mic.ctx.state !== "running") await mic.ctx.resume();
     await mic.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
