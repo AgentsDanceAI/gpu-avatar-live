@@ -107,7 +107,7 @@ ACTIONS = [
     ("right", "举右手", "🙋", "举起右手", "", r"(把)?右手(举|抬)|(举|抬)起?右手"),
     ("left", "举左手", "🙋", "举起左手", "", r"(把)?左手(举|抬)|(举|抬)起?左手"),
     ("bigheart", "大爱心", "💗", "双手举过头顶比一个大爱心", "爱你哟", r"大爱心|头上比心"),
-    ("heart", "比心", "🫶", "双手在胸前比一个爱心", "小心心", r"比(个|一个)?心"),
+    ("heart", "比心", "🫶", "双手在胸前比一个爱心", "小心心", r"比(个|一个)?心|笔芯"),
     ("wave", "挥手", "👋", "对着镜头开心地挥挥手", "抖音", r"挥(挥)?手|招(招)?手|拜拜|再见|举(个|一下)?手|抬(个|一下)?手"),
     ("kiss", "飞吻", "😘", "对着镜头飞吻", "玫瑰", r"飞(个)?吻"),
     ("thumb", "点赞", "👍", "对着镜头竖大拇指", "人气票", r"(竖|比)(个)?大拇指|点(个)?赞"),
@@ -126,10 +126,13 @@ GIFT_ACT = {g: k for k, _, _, _, g, _ in ACTIONS if g}
 _ACT_RE = [(k, re.compile(p)) for k, _, _, _, _, p in ACTIONS]
 
 
-def detect_action(text: str) -> str:
-    """一句话里有没有让她做动作 → 动作表的 key; 没有回空串。"""
+def detect_action(text: str, own: bool = False) -> str:
+    """一句话里有没有让她做动作 → 动作表的 key; 没有回空串。
+    own=True: 看她自己说的话 (「好嘞, 比个心给你」)。语音转字常听错 (12-18「举左手」转成「去左手」、「比心」没转出来),
+    她听懂了就会在回答里说出来, 照她说的做; 前面带「不 / 没 / 别」的不算 (「这个我还不会比心」)。"""
     for k, rx in _ACT_RE:
-        if rx.search(text or ""):
+        m = rx.search(text or "")
+        if m and not (own and re.search(r"[不没别]", text[max(0, m.start() - 4):m.start()])):
             return k
     return ""
 
@@ -641,6 +644,8 @@ class Room:
         self.last_active = time.time()                              # 最近一次有人说话 / 她说完: 冷场计时从这里算
         self.mic_end = 0.0                                          # 开麦: 服务端判定你说完的时刻 (量延迟用)
         self.mic_peak, self.mic_n, self.mic_t = 0, 0, 0.0           # 开麦: 每 5 秒在日志里记一次收到多少包、最大音量 (听不见时先看这个)
+        self.txt_acted = False                                      # 她这句话里说到的动作已经做了
+        self.last_act = ("", 0.0)                                   # 最近做的动作和时间: 你说的、她答应的是同一个, 只做一次
         self.last_said, self.idle_said = "", []                     # 冷场找话别老说同一句 (12-18 她连着 4 次说同一句)
         self.sid = "s-" + secrets.token_urlsafe(8)
         self.key = secrets.token_urlsafe(18)                       # 读公屏脚本上报用, 停播就作废
@@ -788,7 +793,12 @@ class Room:
         await self.send(pcm)
 
     def _text(self, delta: str) -> None:
+        if not self.txt:                                    # 新的一条回答
+            self.txt_acted = False
         self.txt += delta
+        if not self.txt_acted and (k := detect_action(self.txt, own=True)):
+            self.txt_acted = True                           # 她嘴上答应了就马上做, 不等这句说完
+            asyncio.get_running_loop().create_task(self.act(k, auto=True))
 
     async def _done(self) -> None:
         await self.send({"type": "flush", "text": self.txt})
@@ -848,6 +858,10 @@ class Room:
         Vidu 云端: 发 type=9 一句中文, 平台做 (约 4 秒)。显卡机: 只有 H3 能做, 正在说话就用在下一段话上。"""
         if self.closed:
             return False
+        if key and self.last_act[0] == key and time.time() - self.last_act[1] < 6:
+            return True                                     # 你说「比心」+ 她答「比个心给你」: 同一个动作 6 秒内只做一次
+        if key:
+            self.last_act = (key, time.time())
         if self.renderer == "vidu":
             a = ACT.get(key)
             phrase = (a["desc"] if a else text.strip())[:200]
