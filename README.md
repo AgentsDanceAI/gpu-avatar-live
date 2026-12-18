@@ -69,6 +69,7 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 
 ## 📰 最新动态
 
+- **2026-12-18** **RTX 5090 实测跑通直播；改正下载命令**：默认 384×576 在 5090（NVFP4）上直播实测是实时的 1.7–1.9 倍；原先的 `--exclude "*_int4.safetensors"` 会把文本编码器一起排除，引擎还会检查 INT4/INT8 两个大文件在不在，见「下载模型」。
 - **2026-12-17** **大尺寸底图不再卡**：worker 按底图尺寸估引擎速度，S3 开播后改按实测速度切段（底图 480×800 在 RTX 5090 上只比实时快 1.12 倍，原先按 384×576 的 1.8 倍算，说话时画面会停住）；推流码率随画面大小放大；开播台可用 `STUDIO_SIZE` 设底图尺寸。
 - **2026-12-17** **H3 真卡跑通直播**：RTX PRO 6000、768×1152，推流 24 fps 0 停帧 0 丢帧，开播到能说话 18–26 秒，第一包声音到开口约 4.5 秒；H3 改成「引擎空了再取」切段，25 秒长句按 1 倍实时送进来多停约 1.5 秒（等声音时淡回待机，不定格）。注意：直播时要先攒约 2.5 秒声音再交给 H3，开口反而比 S3（约 2.75 秒）慢。
 - **2026-12-17** **开播台换动作（实验性）**：用 H3 出画面时，开播台多了一排动作按钮和自定义动作；正在说话就用在下一句上，没说话就单独画一段 3 秒的。实测截帧里动作还不明显。
@@ -87,7 +88,7 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 | 512×864 | 2× | 1024×1728 | **27.0 fps** | 22.90 fps |
 | 768×1280 | 1× | 768×1280 | 13.6 fps | 11.45 fps |
 
-> 表里是单独跑 5 秒片段的出帧速度。直播固定推 24 fps，要看的是「比实时快几倍」：底图 480×800 在 RTX PRO 6000 上是 1.32 倍，RTX 5090 上只有 1.12 倍，余量很小；默认的 384×576 约 2 倍。worker 开播时按底图尺寸估速度；S3 画完开头两段待机画面后，改按实测速度切段；推流码率也按画面大小放大（`PUSH_KBPS` / `PREVIEW_KBPS` 可以直接指定）。开播台用大尺寸设 `STUDIO_SIZE=480x800`，形象图最好也裁成和底图一样的比例。
+> 表里是单独跑 5 秒片段的出帧速度。直播固定推 24 fps，要看的是「比实时快几倍」：底图 480×800 在 RTX PRO 6000 上是 1.32 倍，RTX 5090 上只有 1.12 倍，余量很小；默认的 384×576 约 2 倍（我们在 RTX 5090 上直播实测 1.7–1.9 倍）。worker 开播时按底图尺寸估速度；S3 画完开头两段待机画面后，改按实测速度切段；推流码率也按画面大小放大（`PUSH_KBPS` / `PREVIEW_KBPS` 可以直接指定）。开播台用大尺寸设 `STUDIO_SIZE=480x800`，形象图最好也裁成和底图一样的比例。
 
 接进直播以后（RTX PRO 6000，底图 384×576，2× 放大到 768×1152）：
 
@@ -131,15 +132,16 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 
 | 需要 | 说明 |
 |---|---|
-| 显卡 | Blackwell 架构（sm_120）。RTX 5090 有公开跑分，RTX PRO 6000 我们实测过，别的卡没测 |
+| 显卡 | Blackwell 架构（sm_120）。RTX 5090 和 RTX PRO 6000 我们都实测过，别的卡没测 |
 | 环境 | Linux、CUDA 12.8、PyTorch 2.8.0（cu128）、gcc 11+。AutoDL 上直接选「PyTorch 2.8.0 / Python 3.12 / CUDA 12.8」镜像 |
-| 磁盘 | 模型全量 52 GiB，只下 NVFP4 要用的文件约 31.6 GiB |
-| 时间 | 最费时间的是下模型：国内走 hf-mirror 只有 2–7 MB/s，31.6 GiB 要 1.5–4.5 小时 |
+| 磁盘 | 模型全量 52 GiB，只下 NVFP4 要用的文件约 21 GiB |
+| 时间 | 最费时间的是下模型：国内走 hf-mirror 只有 2–7 MB/s，21 GiB 要 1–3 小时 |
 
 ### 1. 编译 locavatar
 
 ```bash
 git clone https://github.com/locraftapp/locavatar.git && cd locavatar
+apt-get install -y libssl-dev                # 编译要 OpenSSL 头文件（精简版系统镜像里没有）
 pip install cmake ninja                      # 系统自带的 cmake 3.22 不够，要 3.25+
 # 分词器是 Rust 写的，Cargo.lock v4 要 cargo ≥ 1.78（Ubuntu 22.04 apt 装的 1.75 不行）。国内用 rsproxy：
 export RUSTUP_DIST_SERVER=https://rsproxy.cn RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup
@@ -166,9 +168,13 @@ cmake --build build-sm120 --target vidu_generate vidu_validate -j $(nproc)
 
 ```bash
 # 国内先 export HF_ENDPOINT=https://hf-mirror.com
-# NVFP4 模式只读 *_nvfp4.safetensors，可以先排除两种大文件（约省 20 GiB）
+# NVFP4 模式只读 *_nvfp4.safetensors，INT4 主干和 INT8 精修两个大文件可以不下（约省 31.6 GiB）。
+# 文本编码器 vidu_s3_t5gemma_9b_int4.safetensors 要下 —— 别用 "*_int4.safetensors" 这种宽匹配把它也排除了
 huggingface-cli download locraftapp/vidu-s3-avatar-mini-int4 --local-dir models/avatar-mini-int4 \
-  --exclude "*_int4.safetensors" "*_int8.safetensors"
+  --exclude "*backbone_int4.safetensors" "*refiner_int8.safetensors"
+# 引擎启动时会检查这两个文件在不在（只检查、不读），放两个空文件占位
+touch models/avatar-mini-int4/diffusion_models/vidu_s3_avatar_mini_backbone_int4.safetensors \
+      models/avatar-mini-int4/diffusion_models/vidu_s3_avatar_refiner_int8.safetensors
 ```
 
 太慢的话，可以拿到文件列表后用 `aria2c -x 16 -s 16 -j 4` 多连接下。

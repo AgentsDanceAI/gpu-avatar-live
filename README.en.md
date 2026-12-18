@@ -69,6 +69,7 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 
 ## 📰 News
 
+- **2026-12-18** **Live on an RTX 5090; download command fixed**: the default 384×576 measured 1.7–1.9× real time live on an RTX 5090 (NVFP4). The old `--exclude "*_int4.safetensors"` also dropped the text encoder, and the engine checks that the two big INT4/INT8 files exist; see "Download the weights".
 - **2026-12-17** **Large base sizes no longer stall**: the worker estimates engine speed from the base size and, for S3, cuts speech by the speed it measures once live (a 480×800 base is only 1.12× real time on an RTX 5090; the old fixed 1.8× from 384×576 froze the picture mid-speech). The push bitrate scales with frame size, and the studio takes `STUDIO_SIZE`.
 - **2026-12-17** **H3 runs live on a real card**: RTX PRO 6000 at 768×1152, 24 fps with 0 held and 0 dropped frames, 18–26 s from start to first words, about 4.5 s from first audio to lips moving. H3 now takes speech when the engine frees up; a 25 s sentence fed at 1× real time ran about 1.5 s long (it fades to idle while waiting, no frozen frames). Note that live, the worker buffers about 2.5 s of speech before handing it to H3, so lips start later than with S3 (about 2.75 s).
 - **2026-12-17** **Actions in the studio (experimental)**: with H3, the studio gets a row of action buttons plus a free-text action; while she talks the action applies to the next sentence, otherwise a 3 s clip is rendered. Gestures were not clearly visible in our test frames yet.
@@ -87,7 +88,7 @@ Measured the same way as the public RTX 5090 benchmark: `--benchmark`, the proje
 | 512×864 | 2× | 1024×1728 | **27.0 fps** | 22.90 fps |
 | 768×1280 | 1× | 768×1280 | 13.6 fps | 11.45 fps |
 
-> These are frame rates for a standalone 5 s clip. A live stream is always 24 fps, so what matters is how much faster than real time the engine is: a 480×800 base is 1.32× on the RTX PRO 6000 and only 1.12× on the RTX 5090, which leaves little headroom; the default 384×576 is about 2×. The worker estimates speed from the base size at start, then, for S3, once the two idle clips it renders at start are done, cuts speech by the speed it actually measured; the push bitrate also scales with frame size (`PUSH_KBPS` / `PREVIEW_KBPS` override it). For a larger size in the studio set `STUDIO_SIZE=480x800`, and crop the portrait to the same aspect ratio as the base.
+> These are frame rates for a standalone 5 s clip. A live stream is always 24 fps, so what matters is how much faster than real time the engine is: a 480×800 base is 1.32× on the RTX PRO 6000 and only 1.12× on the RTX 5090, which leaves little headroom; the default 384×576 is about 2× (1.7–1.9× measured live on an RTX 5090). The worker estimates speed from the base size at start, then, for S3, once the two idle clips it renders at start are done, cuts speech by the speed it actually measured; the push bitrate also scales with frame size (`PUSH_KBPS` / `PREVIEW_KBPS` override it). For a larger size in the studio set `STUDIO_SIZE=480x800`, and crop the portrait to the same aspect ratio as the base.
 
 In a live session (RTX PRO 6000, base 384×576 upscaled 2× to 768×1152):
 
@@ -131,15 +132,16 @@ At the same 768×1152, Vidu S3 runs at about 49 fps and H3 at about 35 fps. Firs
 
 | What | Notes |
 |---|---|
-| GPU | Blackwell (sm_120). Public benchmarks exist for the RTX 5090; we tested the RTX PRO 6000; other cards untested |
+| GPU | Blackwell (sm_120). We tested the RTX 5090 and the RTX PRO 6000; other cards untested |
 | Software | Linux, CUDA 12.8, PyTorch 2.8.0 (cu128), gcc 11+. On AutoDL, pick the "PyTorch 2.8.0 / Python 3.12 / CUDA 12.8" image |
-| Disk | 52 GiB for all weights, about 31.6 GiB for just the NVFP4 files |
-| Time | Downloading weights dominates. From mainland China, hf-mirror gives 2–7 MB/s, i.e. 1.5–4.5 hours for 31.6 GiB |
+| Disk | 52 GiB for all weights, about 21 GiB for just the NVFP4 files |
+| Time | Downloading weights dominates. From mainland China, hf-mirror gives 2–7 MB/s, i.e. 1–3 hours for 21 GiB |
 
 ### 1. Build locavatar
 
 ```bash
 git clone https://github.com/locraftapp/locavatar.git && cd locavatar
+apt-get install -y libssl-dev                # the build needs OpenSSL headers (missing from minimal images)
 pip install cmake ninja                      # needs cmake 3.25+; Ubuntu 22.04 ships 3.22
 # The tokenizer is Rust; Cargo.lock v4 needs cargo >= 1.78 (Ubuntu 22.04 apt has 1.75)
 curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal && source ~/.cargo/env
@@ -164,9 +166,13 @@ cmake --build build-sm120 --target vidu_generate vidu_validate -j $(nproc)
 ### 2. Download the weights
 
 ```bash
-# NVFP4 mode only reads *_nvfp4.safetensors, so the two big variants can be skipped (~20 GiB saved)
+# NVFP4 mode only reads *_nvfp4.safetensors, so the big INT4 backbone and INT8 refiner can be skipped (~31.6 GiB saved).
+# You do need the text encoder vidu_s3_t5gemma_9b_int4.safetensors; a broad "*_int4.safetensors" exclude drops it too
 huggingface-cli download locraftapp/vidu-s3-avatar-mini-int4 --local-dir models/avatar-mini-int4 \
-  --exclude "*_int4.safetensors" "*_int8.safetensors"
+  --exclude "*backbone_int4.safetensors" "*refiner_int8.safetensors"
+# The engine checks at start that those two files exist (it never reads them), so leave empty placeholders
+touch models/avatar-mini-int4/diffusion_models/vidu_s3_avatar_mini_backbone_int4.safetensors \
+      models/avatar-mini-int4/diffusion_models/vidu_s3_avatar_refiner_int8.safetensors
 ```
 
 If it is slow, take the file list and download with `aria2c -x 16 -s 16 -j 4`.
