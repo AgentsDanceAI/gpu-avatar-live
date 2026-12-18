@@ -334,6 +334,7 @@ No GPU, or just want to try it first? The studio can render with Vidu's open-pla
 | `REALTIME_URL` | DashScope `qwen3.8-omni-flash-realtime` | Any OpenAI Realtime-protocol endpoint |
 | `REALTIME_OPENAI` | empty | Set to `1` to send the `OpenAI-Beta` header OpenAI requires |
 | `SONGS_DIR` | empty | Songs for requests (wav / mp3 / m4a / flac / ogg); the file name is the song title |
+| `PRESETS_DIR` | empty | Preset avatars: a folder with `presets.json` and the portraits; one click on the page fills in the image, name, persona, style prompt and voice. Format: `{"default": "a", "people": [{"id": "a", "name": "Rain", "image": "a.jpg", "voice": "Serena", "who": "persona", "prompt": "style, optional"}], "voices": [{"id": "Serena", "name": "dropdown label"}]}`; `voices` is optional; edits apply without a restart |
 | `HOST` / `PORT` | `0.0.0.0` / `8080` | Listen address |
 
 ### demo_server.py (CLI demo)

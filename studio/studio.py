@@ -29,6 +29,7 @@
   VIDU_API_URL        可选, 默认 https://api.vidu.cn (国内站)
   VIDU_MODEL / VIDU_RESOLUTION   可选, 默认 vidu-s3 / 720p
   SONGS_DIR           可选: 放几首歌 (任意格式), 文件名 = 歌名, 观众发「点歌 歌名」就唱
+  PRESETS_DIR         可选: 预设形象 (presets.json + 形象图), 网页上点一下就填好图 / 名字 / 人设 / 嗓子; 格式见「预设形象」一节
   STUDIO_MAX_SECONDS  可选: 每场最长多少秒 (盖过网页上填的分钟数; 试 Vidu 时设小一点, 比如 30, 从建会话那一刻算)
   STUDIO_SIZE / STUDIO_UPSCALE  可选: 自建显卡的底图尺寸和放大倍数, 默认 384x576 / 2 (输出 768×1152)
   HOST / PORT         默认 0.0.0.0:8080
@@ -86,7 +87,17 @@ MOTIONS = {
     "thumb": ("点赞", "gives a thumbs-up to the camera with a confident smile"),
 }
 IDLE_PROMPT = "（现在没人说话。你主动找个轻松的话题聊一两句，或者招呼刚进来的朋友点个关注、想听歌可以发「点歌」。别重复上一次说过的话。）"
-VOICES = ["Serena", "Cici", "Momo", "Cherry", "Chelsie", "Ethan"]     # 百炼 omni 的几把嗓子; OpenAI 用 alloy / shimmer …
+# 「嗓子」下拉框: 百炼 qwen3.8-omni-flash-realtime 实测能出声的 (2026-12-18 逐个试过; Roy / Jada 这个模型不认)。
+# 用 OpenAI Realtime 等别家模型时, 在 PRESETS_DIR/presets.json 的 voices 里换成那家的 (alloy / shimmer …)。
+VOICES = [{"id": i, "name": n} for i, n in (
+    ("Cici", "Cici 绵绵 · 邻家妹妹, 软糯"), ("Momo", "Momo 茉兔 · 撒娇搞怪"), ("Tina", "Tina 甜甜 · 甜暖"),
+    ("Serena", "Serena 苏瑶 · 温柔小姐姐"), ("Maia", "Maia 四月 · 知性温柔"), ("Mia", "Mia 舒然 · 温柔生活博主"),
+    ("Qiao", "Qiao 小乔妹 · 甜妹, 台湾口音"), ("Angel", "Angel 安琪 · 超甜, 台式口音"), ("Cindy", "Cindy 林欣宜 · 嗲, 台湾口音"),
+    ("Katerina", "Katerina 卡捷琳娜 · 御姐"), ("Liora Mira", "Liora Mira 清欢 · 温柔"), ("Kiki", "Kiki · 粤语女声"),
+    ("Sunny", "Sunny 晴儿 · 四川话女声"), ("Theo Calm", "Theo Calm 予安 · 疗愈男声"), ("Evan", "Evan 江晨 · 男大学生"),
+    ("Raymond", "Raymond 林川野 · 清亮宅男"), ("Zane", "Zane 泽恩 · 磁性男声"), ("Ryan", "Ryan 甜茶 · 戏感"),
+    ("Andre", "Andre 安德雷 · 磁性沉稳男声"), ("Wil", "Wil 伟伦 · 港台腔小哥"), ("Joyner", "Joyner 阿逗 · 搞笑"),
+    ("Rocky", "Rocky 阿强 · 粤语男声"), ("Dylan", "Dylan 晓东 · 北京话男声"), ("Li Cassian", "Li Cassian 李公公"))]
 _AUD = ("response.audio.delta", "response.output_audio.delta")
 _TXT = ("response.audio_transcript.delta", "response.output_audio_transcript.delta")
 _RTMP = re.compile(r"rtmps?://\S{4,2040}")
@@ -126,6 +137,49 @@ def load_songs() -> dict[str, bytes]:
         if pcm:
             out[f.stem] = bytes(pcm)
     return out
+
+
+# ── 预设形象 (可选) ────────────────────────────────────────────────────────────
+# PRESETS_DIR 下放 presets.json 和形象图:
+#   {"default": "anning",
+#    "people": [{"id": "anning", "name": "安宁", "image": "anning.jpg", "voice": "Serena", "who": "人设…", "prompt": "画风 (可空)"}, …],
+#    "voices": [{"id": "Serena", "name": "下拉框里显示的字"}, …]}      ← voices 可省, 省了用上面的 VOICES
+# 网页左边一排头像, 点一下就填好图、名字、人设、画风、嗓子 (还能改; 也能自己传图)。改了文件不用重启, 按修改时间重读。
+_PRESETS: dict = {"mtime": None, "v": {"people": [], "voices": [], "default": ""}}
+
+
+def presets() -> dict:
+    d = env("PRESETS_DIR")
+    f = pathlib.Path(d) / "presets.json" if d else None
+    try:
+        mt = f.stat().st_mtime if f else None
+    except OSError:
+        mt = None
+    if mt is None:
+        _PRESETS.update(mtime=None, v={"people": [], "voices": [], "default": ""})
+    elif mt != _PRESETS["mtime"]:
+        try:
+            raw = json.loads(f.read_text("utf-8"))
+            root, people = f.parent.resolve(), []
+            for p in raw.get("people") or []:
+                pid, img = str(p.get("id") or ""), (f.parent / str(p.get("image") or "")).resolve()
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", pid) or root not in img.parents or not img.is_file():
+                    log.warning("预设 %s 跳过: id 只能是字母数字, 图要在 PRESETS_DIR 里", pid)
+                    continue
+                people.append({"id": pid, "name": str(p.get("name") or pid)[:20], "image": str(img),
+                               "voice": str(p.get("voice") or "")[:40], "who": str(p.get("who") or "")[:2000],
+                               "prompt": str(p.get("prompt") or "")[:2000]})
+            voices = [{"id": str(v["id"])[:40], "name": str(v.get("name") or v["id"])[:60]}
+                      for v in raw.get("voices") or [] if isinstance(v, dict) and v.get("id")]
+            _PRESETS.update(mtime=mt, v={"people": people, "voices": voices, "default": str(raw.get("default") or "")})
+            log.info("预设形象 %d 位", len(people))
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            log.warning("预设读不了, 沿用上一份: %s", e)
+    return _PRESETS["v"]
+
+
+def preset(pid: str) -> dict | None:
+    return next((p for p in presets()["people"] if p["id"] == pid), None)
 
 
 # ── 大模型 (OpenAI Realtime 协议) ──────────────────────────────────────────────
@@ -733,7 +787,9 @@ async def state(request: web.Request):
                               "vidu": bool(env("VIDU_API_KEY")),
                               "room": r.state() if r is not None else {"on": False},
                               "ingest_key": r.key if r is not None and not r.closed else "",
-                              "voices": VOICES, "songs": sorted(app["s"].songs),
+                              "voices": presets()["voices"] or VOICES, "songs": sorted(app["s"].songs),
+                              "presets": [{k: p[k] for k in ("id", "name", "voice", "who", "prompt")} for p in presets()["people"]],
+                              "default_preset": presets()["default"],
                               "motions": [{"key": k, "label": v[0]} for k, v in MOTIONS.items()]})
 
 
@@ -744,9 +800,12 @@ async def start(request: web.Request):
         raise web.HTTPConflict(text="已经在播了")
     form = await request.post()
     img = form.get("image")
-    if img is None or not hasattr(img, "file"):
-        raise web.HTTPBadRequest(text="要传一张形象图")
-    image = img.file.read()
+    if img is not None and hasattr(img, "file"):
+        image = img.file.read()
+    elif (p := preset(str(form.get("preset") or ""))) is not None:
+        image = pathlib.Path(p["image"]).read_bytes()
+    else:
+        raise web.HTTPBadRequest(text="选一个预设形象, 或者传一张形象图")
     if len(image) > 12_000_000 or not (image[:3] == b"\xff\xd8\xff" or image[:8] == b"\x89PNG\r\n\x1a\n"):
         raise web.HTTPBadRequest(text="形象图要 JPG / PNG, 12MB 以内")
     rtmp = str(form.get("rtmp") or "").strip()
@@ -806,6 +865,16 @@ async def ingest(request: web.Request):
     body = await request.json()
     items = body.get("events") if isinstance(body, dict) and isinstance(body.get("events"), list) else [body]
     return web.json_response({"ok": True, "accepted": sum(1 for e in items[:50] if isinstance(e, dict) and r.push(e))})
+
+
+@need_auth
+async def preset_image(request: web.Request):
+    p = preset(request.match_info["pid"])
+    if p is None:
+        raise web.HTTPNotFound()
+    data = pathlib.Path(p["image"]).read_bytes()
+    return web.Response(body=data, content_type="image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg",
+                        headers={"Cache-Control": "private, max-age=3600"})
 
 
 @need_auth
@@ -916,6 +985,7 @@ def make_app() -> web.Application:
     app.router.add_post("/api/motion", motion)
     app.router.add_post("/api/ingest", ingest)
     app.router.add_get("/api/preview", preview)
+    app.router.add_get("/api/preset/{pid}", preset_image)
     app.router.add_get("/ws/stream", stream)
     app.router.add_get("/worker", worker_ws)
     app.router.add_get("/gongping_reader.user.js", lambda r: web.FileResponse(HERE / "gongping_reader.user.js"))

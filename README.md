@@ -336,6 +336,7 @@ python worker.py
 | `REALTIME_URL` | 百炼 `qwen3.8-omni-flash-realtime` | 任何 OpenAI Realtime 协议的地址 |
 | `REALTIME_OPENAI` | 空 | 设成 `1` 时带上 OpenAI 要的 `OpenAI-Beta` 请求头 |
 | `SONGS_DIR` | 空 | 点歌用的歌（wav / mp3 / m4a / flac / ogg），文件名就是歌名 |
+| `PRESETS_DIR` | 空 | 预设形象：目录里放 `presets.json` 和形象图，网页上点一下就填好图、名字、人设、画风、嗓子。格式：`{"default": "a", "people": [{"id": "a", "name": "小雨", "image": "a.jpg", "voice": "Serena", "who": "人设", "prompt": "画风，可空"}], "voices": [{"id": "Serena", "name": "下拉框里的字"}]}`，`voices` 可省；改完不用重启 |
 | `HOST` / `PORT` | `0.0.0.0` / `8080` | 监听地址 |
 
 ### demo_server.py（命令行示例）
