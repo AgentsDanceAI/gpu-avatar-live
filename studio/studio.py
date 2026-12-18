@@ -507,7 +507,8 @@ class ViduCloud:
             body["managed_rtc"]["enable_recording"] = True
         if rtmp:
             body["rtmp_urls"] = rtmp                    # 平台托管的房间才能直推抖音
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
+        # 一张新图第一次在这个号上用, Vidu 要先处理 15~75 秒 (12-18 实测 29 / 32 / 44 秒; 处理过的同号同图 0.5 秒), 等 2 分钟
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as s:
             async with s.post(vidu_base() + "/live/s_avatar/component", json=body, headers=self._auth()) as r:
                 status = r.status
                 try:
@@ -757,7 +758,7 @@ class Room:
         self.renderer = renderer                                    # gpu = 自建显卡 / vidu = Vidu 云端
         self.cloud: ViduCloud | None = None
         self.lag = LAG_S if renderer == "gpu" else 0.3              # 云端边收边画, 不用等整句
-        self.t0 = time.time()                                       # Vidu 从建会话起就计费: 时长上限从这里算
+        self.t0 = time.time()                                       # Vidu 时长上限从这里算 (建好会话后重设: 连上才计费)
         songs = sorted(app["s"].songs)
         self.can_sing = bool(songs)
         self.persona = PERSONA.format(name=name, who=who.strip(),
@@ -864,6 +865,7 @@ class Room:
         self.cloud = ViduCloud(key)
         try:
             await self.cloud.create(self.image, self.persona, self.rtmp + ([self.relay_push] if self.relay_push else []))
+            self.t0 = time.time()                       # 按秒计费从连上 (conn_init 成功) 才算: 建会话等的那几十秒不占这场的时长
             if self.relay_pull:
                 self.relay_task = asyncio.create_task(self._relay())
             await self.cloud.connect()
