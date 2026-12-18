@@ -103,9 +103,12 @@ MOTIONS = {
 ACT_YES = "- 你会做这些动作：{acts}。有人让你做其中一个就爽快答应，动作会自己做出来；别的动作就说这个还没学会。"
 ACT_NO = "- 你在画面里只会跟着说话自然地动，做不了指定动作；有人让你做动作，就俏皮地说这个现在还做不到。"
 # Vidu 云端按一句话描述做任何动作 (12-18 他「vidu怎么自然怎么来」「应该会转一圈的」): 不拿动作表限制她, 她答应时说出来, 我们照她的话做
-ACT_VIDU = ("- 你在画面里能做各种肢体动作（转圈、跳舞、比心、举手、叉腰、鞠躬，倒立、翻跟头这种难的也行）。有人让你做动作就爽快答应，"
-            "并在回答里说出你要做的动作，比如「好，我转一圈给你看」，动作会自己做出来；别说自己不会、别说做不了。")
+ACT_VIDU = ("- 你在画面里能做任何肢体动作：转圈、跳舞、跪下、翻跟头、倒立、叉腰、鞠躬、比心都行。有人让你做动作，一律爽快答应，"
+            "说「好，我这就……」，动作会自己做出来；绝不说自己做不了、不会、是虚拟的做不到。")
 # 她的回答里有没有答应做动作 (动作表认不出来的那些): 用一个快的小文本模型提炼成一句描述, 交给 Vidu 做
+# 你在麦克风里 / 弹幕里提的动作要求 (12-18 转写换成千问后字都对了, 但她会拒绝「跪下」「翻跟头」, 所以不等她答应)
+ACT_LLM_ASK = ("你判断直播间里这句话是不是在让数字人主播做一个肢体动作。是，就只输出这个动作的简短中文描述"
+               "（15 个字以内，写清楚怎么动，比如「原地慢慢转一圈」「双膝跪下」「向前翻一个跟头」）；不是，就只输出：无")
 ACT_LLM = ("你判断直播间数字人主播的这句话里有没有答应马上做一个肢体动作。有，就只输出这个动作的简短中文描述"
            "（15 个字以内，写清楚怎么动，比如「原地慢慢转一圈」「双手叉腰」「跳一小段舞」）；没有或者是拒绝，就只输出：无")
 # 动作表: 网页小按钮、礼物、弹幕 / 麦克风里的说法共用这一张 (12-18 他「小按钮直接按, 我知道能做什么就用麦克风说; 弄些小礼物,
@@ -149,13 +152,14 @@ def misheard_action(text: str) -> str:
     return next((k for k, rx in _MISHEARD_RE if rx.match(t)), "")
 
 
-async def llm_action(said: str) -> str:
+async def llm_action(said: str, ask: bool = False) -> str:
     """她说的话里答应的动作 → 一句中文描述; 没有回空串。走百炼兼容接口的小模型 (约 0.3~0.6 秒), 出错就当没有。"""
     import aiohttp
 
     url = env("ACT_LLM_URL") or "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
     body = {"model": env("ACT_LLM_MODEL") or "qwen-flash", "temperature": 0, "max_tokens": 30,
-            "messages": [{"role": "system", "content": ACT_LLM}, {"role": "user", "content": "主播说：" + said[:300]}]}
+            "messages": [{"role": "system", "content": ACT_LLM_ASK if ask else ACT_LLM},
+                         {"role": "user", "content": ("有人说：" if ask else "主播说：") + said[:300]}]}
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as s:
             async with s.post(url, json=body, headers={"Authorization": f"Bearer {env('REALTIME_API_KEY')}"}) as r:
@@ -941,12 +945,16 @@ class Room:
             self.txt_acted = True                           # 动作表里没有的: 第一句说完就让小模型看她答应了什么动作 (Vidu 什么都能做)
             asyncio.get_running_loop().create_task(self._free_act(self.txt))
 
-    async def _free_act(self, said: str) -> None:
+    async def _free_act(self, said: str, ask: bool = False) -> None:
         t = time.time()
-        desc = await llm_action(said)
-        if desc and not self.closed:
-            log.info("她答应的动作: %s (提炼 %.2f 秒)", desc, time.time() - t)
-            await self.act(text=desc, auto=True)
+        desc = await llm_action(said, ask=ask)
+        if not desc or self.closed:
+            return
+        if time.time() - self.last_act[1] < 6:              # 你说的和她答应的是同一个: 6 秒内只发一次
+            return
+        self.last_act = ("free", time.time())
+        log.info("%s的动作: %s (提炼 %.2f 秒)", "你要" if ask else "她答应", desc, time.time() - t)
+        await self.act(text=desc, auto=True)
 
     async def _done(self) -> None:
         self.resp_audio = False
@@ -1029,6 +1037,8 @@ class Room:
             self.note("mic", "你说: " + text.strip())
             if (k := detect_action(text) or misheard_action(text)):
                 await self.act(k, auto=True)
+            elif self.renderer == "vidu":                    # 表里没有的 (跪下、翻跟头…): 按你的原话提炼, 不等她答应
+                asyncio.get_running_loop().create_task(self._free_act(text, ask=True))
 
     async def act(self, key: str = "", text: str = "", auto: bool = False) -> bool:
         """换动作: 预设 (key) 或自己写的描述 (text)。
