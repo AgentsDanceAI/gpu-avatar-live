@@ -322,24 +322,25 @@ class EngineSpec:
 
 # S3 的动作 (key 和开播台的动作表一致)。要打过「每段换动作」补丁的 vidu_generate (认环境变量 LOCAVATAR_LIVE_ACTIONS,
 # 开播时把这些描述和两条基础提示词一起编码, 每段请求带 "action": 下标); 没打补丁的引擎就没有动作, 跟原来一样。
-# 12-18 实测: 外观描述里写「举右手挥手」, S3 开源版会边说边举右手挥 —— 它认动作文字。
+# 12-18 实测: 外观描述里写「举右手挥手」, S3 开源版会边说边举右手挥 —— 它认动作文字。大的手臂动作做得出来, 胸前的小手势做不出来,
+# 所以描述都写成「把手举到脸旁 / 举高」这种大动作。
 S3_ACTIONS = {
     "right": "raises her right hand high with the palm open toward the camera",
     "left": "raises her left hand high with the palm open toward the camera",
     "bigheart": "raises both arms above her head and forms a big heart shape with them",
-    "heart": "forms a small heart shape with both hands in front of her chest",
-    "wave": "raises one hand and waves at the camera with a warm smile",
-    "kiss": "blows a kiss toward the camera",
-    "thumb": "gives a thumbs-up to the camera",
-    "clap": "claps her hands happily",
+    "heart": "raises both hands up beside her cheek and forms a clear heart shape with her fingers",
+    "wave": "raises her right hand high above her shoulder and waves it widely from side to side",
+    "kiss": "raises her right hand to her lips, kisses her fingers and then sweeps the hand out toward the camera",
+    "thumb": "raises her right hand up next to her face with a big, clear thumbs-up",
+    "clap": "raises both hands in front of her chest and claps them together several times",
     "bow": "puts her palms together and gives a small grateful bow",
     "wink": "winks playfully at the camera",
     "shy": "covers her mouth with one hand and giggles shyly",
-    "cheers": "raises one hand as if toasting with a glass",
+    "cheers": "raises her right hand high holding a small glass, as if making a toast",
     "sway": "sways her body gently from side to side to the rhythm",
     "nod": "nods her head a few times",
     "shake": "shakes her head gently",
-    "salute": "gives a playful salute",
+    "salute": "raises her right hand to her forehead in a crisp salute",
 }
 S3_ACTION_KEYS = list(S3_ACTIONS)
 
