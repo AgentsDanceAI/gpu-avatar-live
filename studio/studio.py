@@ -429,8 +429,8 @@ def ticket_ok(t: str) -> bool:
 
 
 class Worker:
-    def __init__(self, ws: web.WebSocketResponse, name: str):
-        self.ws, self.name = ws, name[:80]
+    def __init__(self, ws: web.WebSocketResponse, name: str, v: int = 1):
+        self.ws, self.name, self.v = ws, name[:80], v
         self.lock = asyncio.Lock()
 
     async def send(self, data) -> None:
@@ -511,9 +511,14 @@ class Room:
     async def _start_gpu(self) -> None:
         if self.worker is None:
             raise web.HTTPServiceUnavailable(text="显卡机没连上 (worker.py 没在跑?)")
-        await self.send({"type": "start", "session": self.sid, "image": base64.b64encode(self.image).decode(),
-                         "size": gpu_size()[0], "upscale": gpu_size()[1], "rtmp": self.rtmp, "prompt": self.prompt,
-                         "max_s": self.max_s})
+        msg = {"type": "start", "session": self.sid, "size": gpu_size()[0], "upscale": gpu_size()[1], "rtmp": self.rtmp,
+               "prompt": self.prompt, "max_s": self.max_s}
+        # 形象图: v2 的 worker 自己来取 (GET /worker/image/{sid}); 几百 KB 塞进一条 WebSocket 消息, 有的网络里会卡住送不到
+        if self.worker.v >= 2:
+            msg["image_url"] = f"image/{self.sid}"
+        else:
+            msg["image"] = base64.b64encode(self.image).decode()
+        await self.send(msg)
         try:
             await asyncio.wait_for(self.ready.wait(), timeout=300)
         except asyncio.TimeoutError:
@@ -915,6 +920,17 @@ async def stream(request: web.Request):
     return ws
 
 
+async def worker_image(request: web.Request):
+    """显卡机取这一场的形象图 (带 X-GPU-Ticket)。只给正在开的那一场。"""
+    if not ticket_ok(request.headers.get("X-GPU-Ticket", "")):
+        raise web.HTTPForbidden()
+    r = request.app["s"].room
+    if r is None or r.closed or r.sid != request.match_info["sid"]:
+        raise web.HTTPNotFound()
+    return web.Response(body=r.image, content_type="image/png" if r.image[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg",
+                        headers={"Cache-Control": "no-store"})
+
+
 async def worker_ws(request: web.Request):
     if not ticket_ok(request.headers.get("X-GPU-Ticket", "")):
         raise web.HTTPForbidden()
@@ -926,7 +942,7 @@ async def worker_ws(request: web.Request):
     except Exception:  # noqa: BLE001
         await ws.close()
         return ws
-    me = Worker(ws, str(hello.get("name") or "gpu"))
+    me = Worker(ws, str(hello.get("name") or "gpu"), int(hello.get("v") or 1))
     old, app["s"].worker = app["s"].worker, me
     if old is not None:
         await old.ws.close()
@@ -989,6 +1005,7 @@ def make_app() -> web.Application:
     app.router.add_get("/api/preset/{pid}", preset_image)
     app.router.add_get("/ws/stream", stream)
     app.router.add_get("/worker", worker_ws)
+    app.router.add_get("/worker/image/{sid}", worker_image)
     app.router.add_get("/gongping_reader.user.js", lambda r: web.FileResponse(HERE / "gongping_reader.user.js"))
     return app
 

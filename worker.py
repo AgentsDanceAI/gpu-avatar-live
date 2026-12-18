@@ -20,12 +20,14 @@
 机器重启后脚本自己重连。鉴权: 票 = 「到期秒.HMAC-SHA256(密钥, 到期秒)[:32]」放在请求头 X-GPU-Ticket, 5 分钟有效。
 
 协议 (文字帧都是 JSON):
-  本机 → 服务器   {"type":"hello","name":"显卡名 · 引擎名","engine":"s3"|"h3","v":1}   连上就报到
+  本机 → 服务器   {"type":"hello","name":"显卡名 · 引擎名","engine":"s3"|"h3","v":2}   连上就报到 (v2 起形象图可以走 image_url)
                   {"type":"ready","session","width","height","pushing","motion"} 引擎起好、待机画面备好, 可以说话了
                   {"type":"stat","session","queued_s","speaking","rtmp_errors","dropped","live_dropped","holds"}   每 2 秒一次
                   {"type":"ended","session","why"}                     这一场结束 (停播 / 出错 / 到上限)
                   二进制 = 预览 JPEG (0xFF 开头); 或 1 字节类型 + 分片 MP4 (0x02 初始化段 / 0x01 分片, 每片从关键帧开始)
-  服务器 → 本机   {"type":"start","session","image"(base64),"size":[w,h],"upscale","rtmp":[…],"prompt","overlay","max_s"}
+  服务器 → 本机   {"type":"start","session","image"(base64) 或 "image_url","size":[w,h],"upscale","rtmp":[…],"prompt","overlay","max_s"}
+                  image_url = 相对 AVATAR_SERVER_URL 的地址 (例 "image/s-xxx" → https://域名/worker/image/s-xxx), 带 X-GPU-Ticket 用 HTTPS 取。
+                  大图塞进一条 WebSocket 消息 (几百 KB) 在有的网络里会卡住送不到, 所以 v2 起服务器只发地址。
                   二进制 = 24kHz 单声道 16 位 PCM (数字人要说的话)
                   {"type":"flush"}       一句说完了: 攒着的声音马上拿去渲染
                   {"type":"interrupt"}   打断: 丢掉没播的
@@ -86,6 +88,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 import wave
 from dataclasses import dataclass
 
@@ -131,6 +135,18 @@ TICKET_TTL_S = 300
 def ticket(secret: str, now: float | None = None) -> str:
     exp = int((time.time() if now is None else now) + TICKET_TTL_S)
     return f"{exp}.{hmac.new(secret.encode(), str(exp).encode(), hashlib.sha256).hexdigest()[:32]}"
+
+
+def fetch_image(ws_url: str, rel: str, secret: str) -> bytes:
+    """服务器发来的 image_url (相对 AVATAR_SERVER_URL) → 用 HTTPS 取形象图。wss://域名/worker + image/s-x → https://域名/worker/image/s-x"""
+    u = urllib.parse.urlsplit(ws_url)
+    base = urllib.parse.urlunsplit(("https" if u.scheme == "wss" else "http", u.netloc, u.path.rstrip("/") + "/", "", ""))
+    url = urllib.parse.urljoin(base, rel)
+    if urllib.parse.urlsplit(url).netloc != u.netloc:
+        raise RuntimeError("image_url 指到别的域名了")
+    req = urllib.request.Request(url, headers={"X-GPU-Ticket": ticket(secret), "User-Agent": "gpu-avatar-live-worker"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read(24 << 20)
 
 
 def blend(a: np.ndarray, b: np.ndarray, w: float) -> np.ndarray:
@@ -739,7 +755,18 @@ class Session:
         self.next_motion: tuple[str, float] | None = None   # (英文动作描述, 什么时候点的) —— 用在下一段上, 15 秒没用上就作废
 
     async def start(self, msg: dict) -> None:
-        img_bytes = base64.b64decode(msg["image"])
+        if msg.get("image"):
+            img_bytes = base64.b64decode(msg["image"])
+        else:
+            for i in range(3):
+                try:
+                    img_bytes = await asyncio.to_thread(fetch_image, self.link.url, str(msg.get("image_url") or ""), self.link.secret)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    log.warning("取形象图失败 (%d/3): %s", i + 1, e)
+                    if i == 2:
+                        raise
+                    await asyncio.sleep(1 + i)
         ext = ".png" if img_bytes[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
         image = self.work / f"portrait{ext}"
         image.write_bytes(img_bytes)
@@ -1049,7 +1076,7 @@ class Link:
                                               max_size=24 << 20, ping_interval=20, ping_timeout=40, open_timeout=20) as ws:
                     self.ws = ws
                     backoff = 2
-                    await self.send_json({"type": "hello", "name": f"{gpu_name()} · {self.spec.label}", "engine": self.spec.kind, "v": 1})
+                    await self.send_json({"type": "hello", "name": f"{gpu_name()} · {self.spec.label}", "engine": self.spec.kind, "v": 2})
                     log.info("已连上服务器, 待命")
                     await self._serve(ws)
             except Exception as e:  # noqa: BLE001
