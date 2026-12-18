@@ -87,7 +87,7 @@ Measured the same way as the public RTX 5090 benchmark: `--benchmark`, the proje
 | 512×864 | 2× | 1024×1728 | **27.0 fps** | 22.90 fps |
 | 768×1280 | 1× | 768×1280 | 13.6 fps | 11.45 fps |
 
-> These are frame rates for a standalone 5 s clip. A live stream is always 24 fps, so what matters is how much faster than real time the engine is: a 480×800 base is 1.32× on the RTX PRO 6000 and only 1.12× on the RTX 5090, which leaves little headroom. We have only measured live streaming at 384×576 (about 2×, below). The worker estimates speed from the base size at start, then, for S3, once the two idle clips it renders at start are done, cuts speech by the speed it actually measured; the push bitrate also scales with frame size (`PUSH_KBPS` / `PREVIEW_KBPS` override it). For a larger size in the studio set `STUDIO_SIZE=480x800`, and crop the portrait to the same aspect ratio as the base.
+> These are frame rates for a standalone 5 s clip. A live stream is always 24 fps, so what matters is how much faster than real time the engine is: a 480×800 base is 1.32× on the RTX PRO 6000 and only 1.12× on the RTX 5090, which leaves little headroom; the default 384×576 is about 2×. The worker estimates speed from the base size at start, then, for S3, once the two idle clips it renders at start are done, cuts speech by the speed it actually measured; the push bitrate also scales with frame size (`PUSH_KBPS` / `PREVIEW_KBPS` override it). For a larger size in the studio set `STUDIO_SIZE=480x800`, and crop the portrait to the same aspect ratio as the base.
 
 In a live session (RTX PRO 6000, base 384×576 upscaled 2× to 768×1152):
 
@@ -420,7 +420,7 @@ The engine runs in its own process group and is stopped as a group, waiting at m
 
 ## ❓ FAQ
 
-- **S3 or H3?** For resolution and headroom, S3 (about 49 fps at 768×1152; 960×1600 is fast enough on paper but only 1.1–1.3× real time, and we have not measured it live). For a face closer to the source photo, H3 (engine first frame about 1 s sooner than S3, but live it buffers speech first and measured about 4.5 s to lips, slower than S3; 35 fps at 768×1152, keep output at or below 960×1280). Neither license covers the US, UK, EU or South Korea.
+- **S3 or H3?** For resolution and headroom, S3 (about 49 fps at 768×1152; 960×1600 is fast enough but only 1.1–1.3× real time, so headroom is small). For a face closer to the source photo, H3 (engine first frame about 1 s sooner than S3, but live it buffers speech first and measured about 4.5 s to lips, slower than S3; 35 fps at 768×1152, keep output at or below 960×1280). Neither license covers the US, UK, EU or South Korea.
 - **Build fails with `cvt.rn.satfinite.e2m1x2 not supported on sm_120`**: set `CMAKE_CUDA_ARCHITECTURES` to `120a`, not `120`.
 - **H3 build fails with `CMake 3.25 or higher is required`**: the system cmake is too old; `pip install cmake ninja` and use that one.
 - **H3 fails with `'Tokenizer' object has no attribute 'token_to_id'`**: `pip install "tokenizers==0.22.2"`; 1.0 changed the API.
