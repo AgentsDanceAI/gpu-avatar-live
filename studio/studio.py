@@ -134,6 +134,20 @@ GIFT_ACT = {g: k for k, _, _, _, g, _ in ACTIONS if g}
 _ACT_RE = [(k, re.compile(p)) for k, _, _, _, _, p in ACTIONS]
 
 
+# 麦克风里很短的一句常被语音转字听错 (12-18 实测: 「举右手」→「助手」、「举左手」→「去左手」、「比心」→「必须」)。
+# 只认「整句就这几个字」的, 免得正常聊天里的「助手」也被当成动作。
+MISHEARD = [("right", r"助手|去右手|曲右手|据右手|足右手|举右首|右手举"), ("left", r"去左手|曲左手|据左手|足左手|举走手|左手举"),
+            ("heart", r"必须|比新|比星|笔心|比芯"), ("thumb", r"点在|电赞|点暂|点个在"), ("bow", r"居功|局功|据功")]
+_MISHEARD_RE = [(k, re.compile(rf"^(?:{p})$")) for k, p in MISHEARD]
+
+
+def misheard_action(text: str) -> str:
+    t = re.sub(r"[\s，。！？、,.!?~～]", "", text or "")
+    if len(t) > 5:
+        return ""
+    return next((k for k, rx in _MISHEARD_RE if rx.match(t)), "")
+
+
 async def llm_action(said: str) -> str:
     """她说的话里答应的动作 → 一句中文描述; 没有回空串。走百炼兼容接口的小模型 (约 0.3~0.6 秒), 出错就当没有。"""
     import aiohttp
@@ -982,7 +996,7 @@ class Room:
             self.mic_end = time.time()
         elif kind == "heard" and text.strip():
             self.note("mic", "你说: " + text.strip())
-            if (k := detect_action(text)):
+            if (k := detect_action(text) or misheard_action(text)):
                 await self.act(k, auto=True)
 
     async def act(self, key: str = "", text: str = "", auto: bool = False) -> bool:
