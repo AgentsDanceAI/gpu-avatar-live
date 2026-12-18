@@ -3,3 +3,4 @@ numpy
 av>=12
 pillow
 aiohttp>=3.9
+opencv-python-headless   # 可选: worker 亮度修正快 17 倍

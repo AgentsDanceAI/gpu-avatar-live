@@ -116,6 +116,7 @@ IDLE_S = 3.0
 GAP_FLUSH_S = 1.2
 # 一段最长 / 快播空时最少攒多少 / 屏上空着等多久先画: 按引擎分, 见 EngineSpec.max_seg_s 等
 SAFETY_S = 0.5
+HEAD_S = float(os.environ.get("HEAD_S") or 1.5)   # S3 屏上空着时先画的开头最长几秒 (对话要快: 12-18 他要 1~2 秒有反应)
 # 速度 / 首窗按底图尺寸估初值, 开播后按实测改 (EngineSpec.speed_at / Engine.speed)。
 # ⚠️ 早先写死成 384×576 的值 (S3 实时的 1.8 倍): 有人用底图 480×800 (放大到 960×1600) 开播, 实际只有 1.1–1.3 倍,
 #    切段按 1.8 倍算偏晚, 说话时屏上画面放空、停住。
@@ -256,7 +257,7 @@ class EngineSpec:
 
     @property
     def idle_start_s(self) -> float:   # 屏上空着、这句还没说完: 等多久就先画攒到的
-        return float(os.environ.get("IDLE_START_S") or (2.5 if self.kind == "h3" else 0.6))
+        return float(os.environ.get("IDLE_START_S") or (2.5 if self.kind == "h3" else 0.0))
 
     @property
     def pull(self) -> bool:
@@ -542,6 +543,12 @@ class Timeline:
         return self.shown(i), SILENT
 
 
+try:
+    import cv2 as _cv2           # 可选: pip install opencv-python-headless (亮度修正快 17 倍)
+except ImportError:
+    _cv2 = None
+
+
 class Steady:
     """压住引擎出画的亮度 / 颜色漂移。实测 (12-18, 白底粉紫二次元图): 每段从接近原图的亮度开始、越画越暗,
     3 秒掉 15~19 级; 接回下一段 (待机圈每 3 秒一个接缝、每句话开头) 时猛地一亮 —— 看着就是「一闪一闪」。
@@ -558,6 +565,9 @@ class Steady:
         mu, sd = s.mean(0), s.std(0) + 1e-3
         g = np.clip(self.sd / sd, 0.9, 1.1)
         off = np.clip(self.mu - mu, -25, 25)
+        if _cv2 is not None:      # OpenCV 查表 0.4 毫秒一帧; numpy 要 6.8 毫秒, 一窗 24 帧会把引擎拖到 1.1 倍实时 (12-18 实测)
+            lut = np.stack([np.clip((self.x - mu[c]) * g[c] + mu[c] + off[c], 0, 255) for c in range(3)], axis=-1)
+            return _cv2.LUT(rgb, lut.astype(np.uint8).reshape(256, 1, 3))
         flat = rgb.reshape(-1, 3)
         out = np.empty_like(flat)
         for c in range(3):
@@ -703,10 +713,10 @@ class _Sink:
 class LiveMp4:
     """给网页直接播的那一路: 真画面 24 帧 + 声音, 编成分片 MP4 (H.264 High@4.0 + AAC), 经服务器转给网页的 MediaSource
     (codecs="avc1.640028,mp4a.40.2")。
-    每 0.5 秒一个关键帧、一个关键帧切一片 → 每片都能单独起播, 网页中途打开从最近一片接上就行。
+    每 0.25 秒一个关键帧、一个关键帧切一片 → 每片都能单独起播, 网页中途打开从最近一片接上就行。
     on_chunk(kind, data) 在编码线程里调: kind 2 = 初始化段 (ftyp+moov), kind 1 = 一个分片 (moof+mdat)。"""
 
-    GOP = FPS // 2
+    GOP = FPS // 4                 # 0.25 秒一个关键帧一片 (12-18 为了对话快, 原 0.5 秒)
 
     def __init__(self, w: int, h: int, on_chunk, bitrate: int = 2_000_000):
         self.w, self.h, self.on_chunk, self.bitrate = w, h, on_chunk, bitrate
@@ -896,7 +906,8 @@ class Session:
         if runway > 0.05 and buf >= sp.min_seg_s and runway < need:
             self._cut(buf, "starve")                    # 屏上快播空了: 先画攒到的
         elif runway <= 0.05 and buf >= 1.0 and time.monotonic() - self.utt_t0 >= sp.idle_start_s:
-            self._cut(buf, "slow")                      # 屏上空着、声音来得慢: 别让人干等
+            # 屏上空着: 别等整句, 先切个开头去画 —— 开头越短出第一窗越快 (S3 首窗约 0.3+0.17×秒), 后面的边播边画
+            self._cut(min(buf, HEAD_S) if not sp.pull else buf, "head")
 
     def _cut(self, max_s: float, why: str) -> None:
         """句子中间切一刀: 只切在 0.5 秒整数倍, 挑最后 1.5 秒里最安静的点; 切下来的不补静音, 剩下的留着接着攒。"""

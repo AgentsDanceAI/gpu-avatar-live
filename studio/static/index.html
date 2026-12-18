@@ -218,7 +218,7 @@
     const b = v.buffered;
     if (b.length) {
       const end = b.end(b.length - 1);
-      if (v.currentTime < b.start(0) || end - v.currentTime > 1.5) v.currentTime = Math.max(b.start(b.length - 1), end - 0.4);
+      if (v.currentTime < b.start(0) || end - v.currentTime > 1.0) v.currentTime = Math.max(b.start(b.length - 1), end - 0.3);   // 落后超过 1 秒就追到最新
       if (v.paused) v.play().catch(() => {});
       if (v.currentTime - b.start(0) > 30) { try { sb.remove(b.start(0), v.currentTime - 10); return; } catch (_e) {} }
     }
