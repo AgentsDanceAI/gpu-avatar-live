@@ -27,7 +27,7 @@
   AVATAR_SECRET       自建显卡用: 和 worker 共用的密钥 (worker 那边是同名环境变量)
   VIDU_API_KEY        Vidu 云端用: Vidu 开放平台的 API Key (platform.vidu.cn 创建)
   VIDU_API_KEYS       可选, 有好几个 Vidu 号时用: "名字=key,名字=key"。每次开播问一遍各号的积分包, 挑最早到期、余额不少于
-                      VIDU_MIN_CREDITS (默认 60) 的号先用 (快过期的积分先花掉), 这一场最长播到这个号的积分用完为止 (1 积分/秒)
+                      VIDU_MIN_CREDITS (默认 45 = Vidu 平台自己的下限, 低于它根本开不了) 的号先用 (快过期的积分先花掉), 这一场最长播到这个号的积分用完为止 (1 积分/秒)
   VIDU_API_URL        可选, 默认 https://api.vidu.cn (国内站)
   VIDU_MODEL / VIDU_RESOLUTION   可选, 默认 vidu-s3 / 720p
   SONGS_DIR           可选: 放几首歌 (任意格式), 文件名 = 歌名, 观众发「点歌 歌名」就唱
@@ -465,7 +465,7 @@ async def pick_vidu_key() -> tuple[str, str, int, str]:
     rows = [(n, k, i[0], i[1]) for (n, k), i in zip(keys, infos) if i is not None]
     if not rows:
         return keys[0][0], keys[0][1], -1, ""                   # 都问不到余额: 用第一个, 让平台自己说
-    need = int(env("VIDU_MIN_CREDITS") or 60)
+    need = int(env("VIDU_MIN_CREDITS") or 45)        # 12-18 他「不要门槛」: 只留 Vidu 平台自己的下限 (余额低于 45 积分发起不了任务)
     ok = [r for r in rows if r[2] >= need]
     if ok:
         return min(ok, key=lambda r: (r[3] or "9999", -r[2]))

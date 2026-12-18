@@ -330,7 +330,7 @@ python worker.py
 | `REALTIME_API_KEY` | 必填 | 百炼或 OpenAI 的 Key |
 | `AVATAR_SECRET` | 二选一 | 自建显卡：和显卡机共用的报到密钥 |
 | `VIDU_API_KEY` | 二选一 | Vidu 云端：Vidu 开放平台的 API Key |
-| `VIDU_API_KEYS` | 空 | 有好几个 Vidu 号时用：`名字=key,名字=key`。每次开播先问各号的积分包，挑最早到期、余额不少于 `VIDU_MIN_CREDITS`（默认 60）的号先用，快过期的积分先花掉；这一场最长播到这个号的积分用完（1 积分/秒），下一场自动换下一个号 |
+| `VIDU_API_KEYS` | 空 | 有好几个 Vidu 号时用：`名字=key,名字=key`。每次开播先问各号的积分包，挑最早到期、余额不少于 `VIDU_MIN_CREDITS`（默认 45，Vidu 平台自己的下限）的号先用，快过期的积分先花掉；这一场最长播到这个号的积分用完（1 积分/秒），下一场自动换下一个号 |
 | `VIDU_API_URL` | `https://api.vidu.cn` | Vidu 接口地址（国内站） |
 | `VIDU_MODEL` / `VIDU_RESOLUTION` | `vidu-s3` / `720p` | Vidu 云端用的模型和清晰度 |
 | `STUDIO_MAX_SECONDS` | 空 | 每场最长多少秒，盖过网页上填的分钟数；Vidu 云端从建会话起算 |
