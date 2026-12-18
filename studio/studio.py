@@ -64,6 +64,7 @@ log = logging.getLogger("studio")
 HERE = pathlib.Path(__file__).resolve().parent
 
 IN_BPS = 24000 * 2                                   # 大模型出的 / worker 要的: 24kHz 单声道 16 位
+LIVE_BACKLOG = 6                                     # 网页那路最多攒几片 (0.25 秒一片 = 1.5 秒), 再多就跳到最新
 BATCH_S = 1.0                                        # 弹幕攒几秒一起回 (12-18 他要「最多 1~2 秒就有反应」, 原来 4 秒)
 MIC_VAD = {"type": "server_vad", "threshold": 0.5, "prefix_padding_ms": 300, "silence_duration_ms": 500}   # 开麦: 停顿 0.5 秒算说完 (0.4 会把一句话里的逗号停顿切成好几轮)
 IDLE_S = 30.0                                        # 多久没人说话她自己找话
@@ -638,6 +639,7 @@ class Room:
                                       act=ACT_YES.format(acts="、".join(a["label"] for a in ACT.values())) if renderer == "vidu" else ACT_NO)
         self.last_active = time.time()                              # 最近一次有人说话 / 她说完: 冷场计时从这里算
         self.mic_end = 0.0                                          # 开麦: 服务端判定你说完的时刻 (量延迟用)
+        self.last_said, self.idle_said = "", []                     # 冷场找话别老说同一句 (12-18 她连着 4 次说同一句)
         self.sid = "s-" + secrets.token_urlsafe(8)
         self.key = secrets.token_urlsafe(18)                       # 读公屏脚本上报用, 停播就作废
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=400)
@@ -790,6 +792,7 @@ class Room:
         await self.send({"type": "flush", "text": self.txt})
         if self.txt:
             self.note("her", self.txt)
+            self.last_said = self.txt
         self.txt = ""
         self.last_active = time.time()
         self.done.set()
@@ -934,7 +937,11 @@ class Room:
                     first = await asyncio.wait_for(self.queue.get(), timeout=5)
                 except asyncio.TimeoutError:
                     if time.time() - self.last_active >= IDLE_S:
-                        await self.speak(IDLE_PROMPT.format(sing=IDLE_SING if self.can_sing else ""))
+                        said = "".join(f"「{x[:60]}」" for x in self.idle_said[-3:])
+                        await self.speak(IDLE_PROMPT.format(sing=IDLE_SING if self.can_sing else "")
+                                         + (f"（你冷场时已经说过：{said}。这次换一个完全不同的话题，别再说这些。）" if said else ""))
+                        if self.last_said:
+                            self.idle_said.append(self.last_said)
                     continue
                 self.last_active = time.time()
                 events = [first]
@@ -1176,6 +1183,11 @@ async def stream(request: web.Request):
             data = await q.get()
             if data is None:
                 break
+            if q.qsize() > LIVE_BACKLOG:          # 网慢、攒下了 (12-18 他「点了没反应」= 看到的画面落后十几秒): 扔旧的, 只发最新一片
+                while not q.empty() and data is not None:
+                    data = q.get_nowait()
+                if data is None:
+                    break
             await ws.send_bytes(data)
     finally:
         r.viewers.discard(q)
