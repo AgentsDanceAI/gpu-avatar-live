@@ -178,7 +178,8 @@
       s.vidu ? "Vidu 云端可用" : "",
       r.on ? `在播 ${r.name} 剩 ${mmss(r.left_s)}${r.pushing ? " · 直推中" : ""}${r.singing ? " · 在唱《" + r.singing + "》" : ""}${g.holds ? " · 停顿 " + g.holds + " 帧" : ""}` : (r.why ? "已停: " + r.why : "")].filter(Boolean).join("　");
     $("#log").innerHTML = (r.log || []).slice().reverse().map((l) => `<div class="${l.kind}">${new Date(l.t * 1000).toTimeString().slice(0, 8)} ${esc(l.text)}</div>`).join("");
-    if (r.on && r.renderer === "vidu") { showLive(false); rtcShow(r.viewer || {}); }
+    // Vidu 配了转流 (r.relay): 跟显卡一样走 /ws/stream 播分片 MP4, 不进 RTC 房间 (12-18 他 Mac 的 Clash 全局模式拉不下 RTC 画面)
+    if (r.on && r.renderer === "vidu" && !r.relay) { showLive(false); rtcShow(r.viewer || {}); }
     else { rtcLeave(); showLive(!!r.on && !!r.left_s); }
   }
 

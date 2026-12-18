@@ -57,6 +57,7 @@ import os
 import pathlib
 import re
 import secrets
+import threading
 import time
 
 from aiohttp import WSMsgType, web
@@ -612,6 +613,81 @@ def ticket_ok(t: str) -> bool:
     return hmac.compare_digest(sig, hmac.new(secret.encode(), exp.encode(), hashlib.sha256).hexdigest()[:32])
 
 
+# ── 转流: Vidu 多推一路 RTMP 到我们的收流口, 开播台拉回来原样封成分片 MP4 给网页 (网页不用 WebRTC) ─────────────
+# 12-18 他 Mac 开着 Clash 全局 + TUN: 网页进得了阿里云 RTC 房间, 画面拉不下来 (16844114 订阅视频流失败)。
+# RELAY_PUSH (Vidu 推到哪) / RELAY_PULL (开播台从哪拉) 里的 {path} 换成这一场的编号; 不配就还是网页自己进 RTC 房间看。
+# 不转码: Vidu 推什么就原样换个封装, 按它自己的关键帧分片。
+
+
+def relay_urls(sid: str) -> tuple[str, str]:
+    push, pull = env("RELAY_PUSH"), env("RELAY_PULL")
+    if not (push and pull):
+        return "", ""
+    return push.replace("{path}", "v-" + sid), pull.replace("{path}", "v-" + sid)
+
+
+class _Boxes:
+    """PyAV 写出的分片 MP4 按 box 拆: ftyp+moov → 初始化段; moof+mdat → 一片 (frag_keyframe: 每片从关键帧开始, 能单独起播)。"""
+
+    def __init__(self, on_init, on_frag):
+        self.buf, self.head, self.moof = bytearray(), bytearray(), b""
+        self.on_init, self.on_frag = on_init, on_frag
+
+    def write(self, data) -> int:
+        self.buf += data
+        while len(self.buf) >= 8:
+            size, typ = int.from_bytes(self.buf[:4], "big"), bytes(self.buf[4:8])
+            if size == 1:
+                if len(self.buf) < 16:
+                    break
+                size = int.from_bytes(self.buf[8:16], "big")
+            if size < 8 or len(self.buf) < size:
+                break
+            box = bytes(self.buf[:size])
+            del self.buf[:size]
+            if typ == b"moof":
+                self.moof = box
+            elif typ == b"mdat" and self.moof:
+                self.on_frag(self.moof + box)
+                self.moof = b""
+            elif typ in (b"ftyp", b"moov"):
+                self.head += box
+                if typ == b"moov":
+                    self.on_init(bytes(self.head))
+                    self.head = bytearray()
+        return len(data)
+
+
+def relay_pull(url: str, stop: threading.Event, on_init, on_frag) -> str:
+    """(在线程里跑) 拉 RTMP → 原样封成分片 MP4。拉不到 (Vidu 还没开始推) / 断了就返回原因, 外面隔一秒再拉。"""
+    import av
+
+    try:
+        src = av.open(url, options={"rw_timeout": "5000000"}, timeout=(5.0, 5.0))
+    except Exception as e:  # noqa: BLE001
+        return f"拉不到 ({type(e).__name__})"
+    try:
+        streams = [x for x in src.streams if x.type in ("video", "audio")]
+        out = av.open(_Boxes(on_init, on_frag), mode="w", format="mp4",
+                      options={"movflags": "empty_moov+default_base_moof+frag_keyframe", "flush_packets": "1"})
+        omap = {x.index: out.add_stream_from_template(x) for x in streams}
+        for pkt in src.demux(streams):
+            if stop.is_set():
+                break
+            if pkt.dts is None:
+                continue
+            pkt.stream = omap[pkt.stream.index]
+            out.mux(pkt)
+        with contextlib.suppress(Exception):
+            out.close()
+        return "流结束了"
+    except Exception as e:  # noqa: BLE001
+        return f"断了 ({type(e).__name__}: {str(e)[:80]})"
+    finally:
+        with contextlib.suppress(Exception):
+            src.close()
+
+
 class Worker:
     def __init__(self, ws: web.WebSocketResponse, name: str, v: int = 1, engine: str = ""):
         self.ws, self.name, self.v, self.engine = ws, name[:80], v, engine
@@ -658,6 +734,8 @@ class Room:
         self.done = asyncio.Event()
         self.txt, self.pcm, self.first_audio = "", 0, 0.0
         self.mp4_init, self.mp4_last, self.preview = b"", b"", b""
+        self.relay_push, self.relay_pull = relay_urls(self.sid) if renderer == "vidu" else ("", "")
+        self.relay_stop, self.relay_task = threading.Event(), None
         self.viewers: set[asyncio.Queue] = set()
         self.stat: dict = {}
         self.singing = ""
@@ -737,7 +815,9 @@ class Room:
         self.note("sys", why)
         self.cloud = ViduCloud(key)
         try:
-            await self.cloud.create(self.image, self.persona, self.rtmp)
+            await self.cloud.create(self.image, self.persona, self.rtmp + ([self.relay_push] if self.relay_push else []))
+            if self.relay_pull:
+                self.relay_task = asyncio.create_task(self._relay())
             await self.cloud.connect()
             await asyncio.wait_for(self.cloud.ready.wait(), timeout=max(5.0, min(90.0, self.max_s - (time.time() - self.t0))))
         except Exception as e:
@@ -756,6 +836,9 @@ class Room:
             return
         self.closed, self.why = True, why
         self.ready.set()          # 显卡机在开播途中断了: 叫醒还在等就绪的开播请求, 别让网页干等 5 分钟
+        self.relay_stop.set()
+        if self.relay_task is not None:
+            self.relay_task.cancel()
         me = asyncio.current_task()
         for t in self.tasks:
             if t is not me:
@@ -1018,6 +1101,29 @@ class Room:
             self.ready.set()
             asyncio.create_task(self.stop(self.why))
 
+    async def _relay(self) -> None:
+        """Vidu 推到收流口的那一路拉回来给网页。Vidu 建好会话后几秒才开始推, 之前拉不到就每秒重试。"""
+        loop, n, t0 = asyncio.get_running_loop(), 0, time.time()
+        got = {"init": False}
+
+        def on_init(b: bytes) -> None:
+            if not got["init"]:
+                got["init"] = True
+                log.info("转流接上了: 建会话后 %.1f 秒", time.time() - t0)
+            loop.call_soon_threadsafe(self.on_worker_bytes, b"\x02" + b)
+
+        def on_frag(b: bytes) -> None:
+            loop.call_soon_threadsafe(self.on_worker_bytes, b"\x01" + b)
+
+        while not self.closed:
+            why = await asyncio.to_thread(relay_pull, self.relay_pull, self.relay_stop, on_init, on_frag)
+            n += 1
+            if self.closed:
+                break
+            if got["init"] or n % 20 == 1:
+                log.info("转流: %s (第 %d 次)", why, n)
+            await asyncio.sleep(1)
+
     def on_worker_bytes(self, b: bytes) -> None:
         if b[:1] == b"\x02":
             self.mp4_init, self.mp4_last = b[1:], b""
@@ -1034,6 +1140,7 @@ class Room:
     def state(self) -> dict:
         since = self.t0 if self.renderer == "vidu" else self.started
         return {"on": not self.closed, "name": self.name, "voice": self.voice, "why": self.why, "pushing": bool(self.rtmp),
+                "relay": bool(self.relay_pull),
                 "renderer": self.renderer, "viewer": self.cloud.viewer if self.cloud is not None and not self.closed else {},
                 "left_s": max(0, int(self.max_s - (time.time() - since))) if self.started and not self.closed else 0,
                 "singing": self.singing, "queued": self.queue.qsize(), "gpu": self.stat, "log": self.log[-40:],
