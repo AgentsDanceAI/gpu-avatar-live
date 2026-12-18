@@ -432,12 +432,13 @@
     ws.onclose = () => { if (mic.ws === ws) micStop(); };
     mic.on = true; micUi();
   }
-  $("#mic").onclick = () => (mic.on ? micStop() : micStart().catch((e) => { say("开不了麦: " + e.message); micStop(); }));
-
-  $("#sound").onclick = () => {
-    soundOn = !soundOn; $("#video").muted = !soundOn; $("#sound").textContent = soundOn ? "关声音" : "开声音";
+  function setSound(on) {
+    soundOn = on; $("#video").muted = !soundOn; $("#sound").textContent = soundOn ? "关声音" : "开声音";
     try { rtc.engine?.subscribeAllRemoteAudioStreams?.(soundOn); rtc.engine?.muteAllRemoteAudioPlaying?.(!soundOn); } catch (_e) {}
-  };
+  }
+  // 开麦 = 要跟她对话: 顺手把预览的声音打开 (刷新后默认静音, 不开就听不到她回你)
+  $("#mic").onclick = () => (mic.on ? micStop() : (soundOn || setSound(true), micStart().catch((e) => { say("开不了麦: " + e.message); micStop(); })));
+  $("#sound").onclick = () => setSound(!soundOn);
   $("#clean").onclick = () => document.body.classList.add("clean");
   addEventListener("keydown", (e) => { if (e.key === "Escape") document.body.classList.remove("clean"); });
 
