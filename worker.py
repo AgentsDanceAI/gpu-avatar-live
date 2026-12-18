@@ -144,9 +144,29 @@ def fetch_image(ws_url: str, rel: str, secret: str) -> bytes:
     url = urllib.parse.urljoin(base, rel)
     if urllib.parse.urlsplit(url).netloc != u.netloc:
         raise RuntimeError("image_url 指到别的域名了")
-    req = urllib.request.Request(url, headers={"X-GPU-Ticket": ticket(secret), "User-Agent": "gpu-avatar-live-worker"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read(24 << 20)
+    # 分段取 (每段 32KB, 各自 15 秒超时、重试 4 次): 大一点的回包经 Cloudflare 往国内下行会卡住, 小段稳。
+    # 服务器不认 Range (回 200) 就整个收下。
+    out, total, chunk = bytearray(), None, 32 << 10
+    while total is None or len(out) < total:
+        for i in range(4):
+            try:
+                req = urllib.request.Request(url, headers={"X-GPU-Ticket": ticket(secret), "User-Agent": "gpu-avatar-live-worker",
+                                                           "Range": f"bytes={len(out)}-{len(out) + chunk - 1}"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    if r.status == 200:
+                        return r.read(24 << 20)
+                    data = r.read(chunk + 1)
+                    total = int(str(r.headers.get("Content-Range") or "").rsplit("/", 1)[-1])
+                break
+            except Exception as e:  # noqa: BLE001
+                if i == 3:
+                    raise
+                log.info("取形象图第 %d KB 处重试: %s", len(out) >> 10, e)
+                time.sleep(1 + i)
+        if not data:
+            raise RuntimeError("形象图取到一半是空的")
+        out += data
+    return bytes(out)
 
 
 def blend(a: np.ndarray, b: np.ndarray, w: float) -> np.ndarray:

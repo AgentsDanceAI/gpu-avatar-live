@@ -115,6 +115,31 @@ def gpu_size() -> tuple[list[int], int]:
     return size, 1 if env("STUDIO_UPSCALE") == "1" else 2
 
 
+def worker_portrait(image: bytes) -> bytes:
+    """交给显卡机的形象图缩到够用就行: 引擎只用到底图尺寸 (默认 384×576), 给 1.25 倍足够。
+    几百 KB 的图经 Cloudflare 往国内网络下行时常常卡住 (实测 490KB 连着超时, 47KB 秒到), 缩完一般几十 KB。
+    没装 Pillow 就原样给。"""
+    try:
+        import io
+
+        from PIL import Image, ImageOps
+    except ImportError:
+        return image
+    try:
+        (bw, bh), _ = gpu_size()
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(image))).convert("RGB")
+        scale = min(1.0, max(bw * 1.25 / im.width, bh * 1.25 / im.height))
+        if scale < 1:
+            im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))), Image.LANCZOS)
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=85)
+        data = out.getvalue()
+    except Exception as e:  # noqa: BLE001  图有问题就原样给, 让引擎自己报
+        log.warning("形象图缩不了, 原样给显卡机: %s", e)
+        return image
+    return data if len(data) < len(image) else image
+
+
 # ── 歌 ───────────────────────────────────────────────────────────────────────
 
 
@@ -166,7 +191,7 @@ def presets() -> dict:
                 if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", pid) or root not in img.parents or not img.is_file():
                     log.warning("预设 %s 跳过: id 只能是字母数字, 图要在 PRESETS_DIR 里", pid)
                     continue
-                people.append({"id": pid, "name": str(p.get("name") or pid)[:20], "image": str(img),
+                people.append({"id": pid, "name": str(p.get("name") or pid)[:20], "image": str(img), "v": int(img.stat().st_mtime),
                                "voice": str(p.get("voice") or "")[:40], "who": str(p.get("who") or "")[:2000],
                                "prompt": str(p.get("prompt") or "")[:2000]})
             voices = [{"id": str(v["id"])[:40], "name": str(v.get("name") or v["id"])[:60]}
@@ -513,11 +538,13 @@ class Room:
             raise web.HTTPServiceUnavailable(text="显卡机没连上 (worker.py 没在跑?)")
         msg = {"type": "start", "session": self.sid, "size": gpu_size()[0], "upscale": gpu_size()[1], "rtmp": self.rtmp,
                "prompt": self.prompt, "max_s": self.max_s}
-        # 形象图: v2 的 worker 自己来取 (GET /worker/image/{sid}); 几百 KB 塞进一条 WebSocket 消息, 有的网络里会卡住送不到
+        # 形象图先缩小 (见 worker_portrait); v2 的 worker 自己来取 (GET /worker/image/{sid}), 旧的照旧塞在消息里
+        self.gpu_image = await asyncio.to_thread(worker_portrait, self.image)
+        log.info("形象图给显卡机: %d KB (原图 %d KB)", len(self.gpu_image) // 1024, len(self.image) // 1024)
         if self.worker.v >= 2:
             msg["image_url"] = f"image/{self.sid}"
         else:
-            msg["image"] = base64.b64encode(self.image).decode()
+            msg["image"] = base64.b64encode(self.gpu_image).decode()
         await self.send(msg)
         try:
             await asyncio.wait_for(self.ready.wait(), timeout=300)
@@ -794,7 +821,7 @@ async def state(request: web.Request):
                               "room": r.state() if r is not None else {"on": False},
                               "ingest_key": r.key if r is not None and not r.closed else "",
                               "voices": presets()["voices"] or VOICES, "songs": sorted(app["s"].songs),
-                              "presets": [{k: p[k] for k in ("id", "name", "voice", "who", "prompt")} for p in presets()["people"]],
+                              "presets": [{k: p[k] for k in ("id", "name", "voice", "who", "prompt", "v")} for p in presets()["people"]],
                               "default_preset": presets()["default"],
                               "motions": [{"key": k, "label": v[0]} for k, v in MOTIONS.items()]})
 
@@ -927,8 +954,17 @@ async def worker_image(request: web.Request):
     r = request.app["s"].room
     if r is None or r.closed or r.sid != request.match_info["sid"]:
         raise web.HTTPNotFound()
-    return web.Response(body=r.image, content_type="image/png" if r.image[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg",
-                        headers={"Cache-Control": "no-store"})
+    img = getattr(r, "gpu_image", None) or r.image
+    ct = "image/png" if img[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+    # worker 按 32KB 一段分着取 (Range): 大一点的回包经 Cloudflare 往国内下行会卡住, 小段各自超时重试
+    rng = re.fullmatch(r"bytes=(\d+)-(\d*)", request.headers.get("Range", "").strip())
+    if rng:
+        a, b = int(rng[1]), min(int(rng[2]) if rng[2] else len(img) - 1, len(img) - 1)
+        if a >= len(img) or a > b:
+            raise web.HTTPRequestRangeNotSatisfiable(headers={"Content-Range": f"bytes */{len(img)}"})
+        return web.Response(status=206, body=img[a:b + 1], content_type=ct,
+                            headers={"Content-Range": f"bytes {a}-{b}/{len(img)}", "Cache-Control": "no-store"})
+    return web.Response(body=img, content_type=ct, headers={"Cache-Control": "no-store"})
 
 
 async def worker_ws(request: web.Request):

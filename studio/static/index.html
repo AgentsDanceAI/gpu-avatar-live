@@ -236,9 +236,10 @@
     $("#voice").value = id;
   }
   let presetList = [], chosen = "";
+  const presetSrc = (p) => `/api/preset/${encodeURIComponent(p.id)}?v=${p.v || 0}`;   // 换了图 v 就变, 不吃旧缓存
   function setPresets(list, def) {
     presetList = list; $("#presetBox").hidden = !list.length;
-    $("#presets").innerHTML = list.map((p) => `<button type="button" data-id="${esc(p.id)}" title="${esc(p.name)}"><img src="/api/preset/${encodeURIComponent(p.id)}" alt="" loading="lazy">${esc(p.name)}</button>`).join("");
+    $("#presets").innerHTML = list.map((p) => `<button type="button" data-id="${esc(p.id)}" title="${esc(p.name)}"><img src="${presetSrc(p)}" alt="" loading="lazy">${esc(p.name)}</button>`).join("");
     $("#presets").onclick = (e) => { const b = e.target.closest("button"); if (b) pick(b.dataset.id); };
     if (list.length) pick(list.some((p) => p.id === def) ? def : list[0].id);
   }
@@ -247,7 +248,7 @@
     if (!p) return;
     chosen = id; $("#image").value = "";
     $("#name").value = p.name; $("#who").value = p.who; $("#prompt").value = p.prompt; pickVoice(p.voice);
-    $("#thumb").src = `/api/preset/${encodeURIComponent(id)}`; $("#thumb").hidden = false;
+    $("#thumb").src = presetSrc(p); $("#thumb").hidden = false;
     [...$("#presets").children].forEach((b) => b.classList.toggle("on", b.dataset.id === id));
   }
 
