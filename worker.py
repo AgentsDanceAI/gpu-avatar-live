@@ -341,6 +341,7 @@ S3_ACTIONS = {
     "nod": "nods her head a few times",
     "shake": "shakes her head gently",
     "salute": "raises her right hand to her forehead in a crisp salute",
+    "spin": "slowly turns around on the spot in a full circle, then faces the camera again",
 }
 S3_ACTION_KEYS = list(S3_ACTIONS)
 

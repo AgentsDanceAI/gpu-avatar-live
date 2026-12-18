@@ -121,6 +121,7 @@ ACTIONS = [
     ("nod", "点头", "🙂", "点点头", "", r"点(个|点|一下)?头"),
     ("shake", "摇头", "🙅", "摇摇头", "", r"摇(摇|个|一下)?头"),
     ("salute", "敬礼", "🫡", "敬个礼", "", r"敬(个)?礼"),
+    ("spin", "转圈", "💫", "原地慢慢转一圈, 转回来面对镜头", "", r"转(个|一|一个)?圈|转个身|转一下身"),
 ]
 ACT = {k: {"key": k, "label": lb, "emoji": em, "desc": d, "gift": g} for k, lb, em, d, g, _ in ACTIONS}
 GIFT_ACT = {g: k for k, _, _, _, g, _ in ACTIONS if g}
@@ -658,9 +659,11 @@ class _Boxes:
         return len(data)
 
 
-def relay_pull(url: str, stop: threading.Event, on_init, on_frag) -> str:
-    """(在线程里跑) 拉 RTMP → 原样封成分片 MP4。拉不到 (Vidu 还没开始推) / 断了就返回原因, 外面隔一秒再拉。"""
+def relay_pull(url: str, stop: threading.Event, on_init, on_frag, on_level=None) -> str:
+    """(在线程里跑) 拉 RTMP → 原样封成分片 MP4。拉不到 (Vidu 还没开始推) / 断了就返回原因, 外面隔一秒再拉。
+    on_level(到手时刻, 音量): 顺手解一下声音, 量「她出声 → 画面到开播台」要多久 (只解码不重编, 很省)。"""
     import av
+    import numpy as np
 
     try:
         src = av.open(url, options={"rw_timeout": "5000000"}, timeout=(5.0, 5.0))
@@ -676,6 +679,11 @@ def relay_pull(url: str, stop: threading.Event, on_init, on_frag) -> str:
                 break
             if pkt.dts is None:
                 continue
+            if on_level is not None and pkt.stream.type == "audio":
+                with contextlib.suppress(Exception):
+                    for fr in pkt.decode():
+                        a = fr.to_ndarray().astype(np.float32)
+                        on_level(time.time(), float(np.sqrt(np.mean(a * a))) / (32768.0 if a.max(initial=0) > 2 else 1.0))
             pkt.stream = omap[pkt.stream.index]
             out.mux(pkt)
         with contextlib.suppress(Exception):
@@ -736,6 +744,7 @@ class Room:
         self.mp4_init, self.mp4_last, self.preview = b"", b"", b""
         self.relay_push, self.relay_pull = relay_urls(self.sid) if renderer == "vidu" else ("", "")
         self.relay_stop, self.relay_task = threading.Event(), None
+        self.said_at, self.resp_audio, self.quiet_since, self.relay_delay = 0.0, False, 0.0, 0.0   # 量 Vidu 出画 + 转流晚多少
         self.viewers: set[asyncio.Queue] = set()
         self.stat: dict = {}
         self.singing = ""
@@ -866,11 +875,14 @@ class Room:
     async def _audio(self, pcm: bytes) -> None:
         if not self.first_audio:
             self.first_audio = time.time()
+        if not self.resp_audio:                            # 这条回答的第一口声音交出去的时刻
+            self.resp_audio, self.said_at = True, time.time()
         if self.mic_end:                                   # 开麦这一轮: 记一下你说完到大模型出声多久 (画面开口还要再加出画的时间)
             gap = time.time() - self.mic_end
             self.mic_end = 0.0
             log.info("麦克风: 说完到大模型出声 %.2f 秒", gap)
-            extra = "Vidu 云端约 1.5 秒" if self.renderer == "vidu" else "显卡约 2 秒"   # 12-18 实测: 说完到观众听到 Vidu 2.5~2.6 秒、显卡 2.8 秒
+            extra = (f"Vidu 云端 + 转流上一句实测 {self.relay_delay:.1f} 秒" if self.relay_delay else "Vidu 云端约 1.5 秒") \
+                if self.renderer == "vidu" else "显卡约 2 秒"   # 12-18 实测: 说完到观众听到 Vidu (RTC) 2.5~2.6 秒、显卡 2.8 秒
             self.note("sys", f"(你说完 {gap:.1f} 秒后大模型开始回答; 画面上开口还要再加出画的时间, {extra})")
         self.pcm += len(pcm)
         await self.send(pcm)
@@ -884,6 +896,7 @@ class Room:
             asyncio.get_running_loop().create_task(self.act(k, auto=True))
 
     async def _done(self) -> None:
+        self.resp_audio = False
         await self.send({"type": "flush", "text": self.txt})
         if self.txt:
             self.note("her", self.txt)
@@ -1115,14 +1128,31 @@ class Room:
         def on_frag(b: bytes) -> None:
             loop.call_soon_threadsafe(self.on_worker_bytes, b"\x01" + b)
 
+        def on_level(t: float, rms: float) -> None:
+            loop.call_soon_threadsafe(self._relay_level, t, rms)
+
         while not self.closed:
-            why = await asyncio.to_thread(relay_pull, self.relay_pull, self.relay_stop, on_init, on_frag)
+            why = await asyncio.to_thread(relay_pull, self.relay_pull, self.relay_stop, on_init, on_frag, on_level)
             n += 1
             if self.closed:
                 break
             if got["init"] or n % 20 == 1:
                 log.info("转流: %s (第 %d 次)", why, n)
             await asyncio.sleep(1)
+
+    def _relay_level(self, t: float, rms: float) -> None:
+        """转流里她的声音从静到响 = 她在画面上开口了。跟我们把这句话的声音交给 Vidu 的时刻一比, 就是 Vidu 出画 + 转流一共晚多少。"""
+        if rms < 0.01:
+            self.quiet_since = self.quiet_since or t
+            return
+        if rms < 0.03:
+            return
+        was_quiet = self.quiet_since and t - self.quiet_since >= 0.5
+        self.quiet_since = 0.0
+        if was_quiet and self.said_at and 0 < t - self.said_at < 10:
+            self.relay_delay = t - self.said_at
+            log.info("Vidu 转流: 交给 Vidu 声音 → 开播台收到她开口的画面 %.1f 秒", self.relay_delay)
+            self.said_at = 0.0
 
     def on_worker_bytes(self, b: bytes) -> None:
         if b[:1] == b"\x02":
