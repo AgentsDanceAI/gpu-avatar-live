@@ -545,6 +545,7 @@ class Room:
         if self.closed:
             return
         self.closed, self.why = True, why
+        self.ready.set()          # 显卡机在开播途中断了: 叫醒还在等就绪的开播请求, 别让网页干等 5 分钟
         me = asyncio.current_task()
         for t in self.tasks:
             if t is not me:
