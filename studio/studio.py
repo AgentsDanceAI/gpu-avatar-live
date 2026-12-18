@@ -361,7 +361,8 @@ class Brain:
         self.mic = on
         sess = {"turn_detection": MIC_VAD if on else None}
         if on and not env("REALTIME_OPENAI"):
-            sess["input_audio_transcription"] = {"model": env("REALTIME_ASR_MODEL") or "gummy-realtime-v1"}
+            # 百炼文档: Qwen-Omni-Realtime 的输入转写默认 qwen3-asr-flash-realtime (12-18 之前误写成了多语种的 gummy, 短句会被猜成别的语言)
+            sess["input_audio_transcription"] = {"model": env("REALTIME_ASR_MODEL") or "qwen3-asr-flash-realtime"}
         await self.ws.send(json.dumps({"type": "session.update", "session": sess}))
 
     async def append(self, pcm: bytes) -> None:
