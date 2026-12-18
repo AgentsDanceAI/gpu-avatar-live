@@ -320,6 +320,30 @@ class EngineSpec:
         return cmd + (["--prompt", prompt] if prompt else [])
 
 
+# S3 的动作 (key 和开播台的动作表一致)。要打过「每段换动作」补丁的 vidu_generate (认环境变量 LOCAVATAR_LIVE_ACTIONS,
+# 开播时把这些描述和两条基础提示词一起编码, 每段请求带 "action": 下标); 没打补丁的引擎就没有动作, 跟原来一样。
+# 12-18 实测: 外观描述里写「举右手挥手」, S3 开源版会边说边举右手挥 —— 它认动作文字。
+S3_ACTIONS = {
+    "right": "raises her right hand high with the palm open toward the camera",
+    "left": "raises her left hand high with the palm open toward the camera",
+    "bigheart": "raises both arms above her head and forms a big heart shape with them",
+    "heart": "forms a small heart shape with both hands in front of her chest",
+    "wave": "raises one hand and waves at the camera with a warm smile",
+    "kiss": "blows a kiss toward the camera",
+    "thumb": "gives a thumbs-up to the camera",
+    "clap": "claps her hands happily",
+    "bow": "puts her palms together and gives a small grateful bow",
+    "wink": "winks playfully at the camera",
+    "shy": "covers her mouth with one hand and giggles shyly",
+    "cheers": "raises one hand as if toasting with a glass",
+    "sway": "sways her body gently from side to side to the rhythm",
+    "nod": "nods her head a few times",
+    "shake": "shakes her head gently",
+    "salute": "gives a playful salute",
+}
+S3_ACTION_KEYS = list(S3_ACTIONS)
+
+
 def engine_from_env() -> EngineSpec:
     kind = (os.environ.get("LOCAVATAR_ENGINE") or "s3").strip().lower()
     if kind not in ("s3", "h3"):
@@ -375,6 +399,13 @@ class Engine:
         log.info("引擎实测: 实时的 %.2f 倍 (切段按 %.2f), 首窗 %.2f 秒 (估 %.2f)",
                  sp, self.speed, latency, self.spec.first_window_at(seconds, self.px))
 
+    def _s3_has_actions(self) -> bool:
+        """这个 vidu_generate 打没打过「每段换动作」补丁 (二进制里有没有那个环境变量名)。"""
+        try:
+            return b"LOCAVATAR_LIVE_ACTIONS" in pathlib.Path(self.spec.binary).read_bytes()
+        except OSError:
+            return False
+
     async def start(self, image: pathlib.Path, w: int, h: int, upscale: int, prompt: str) -> None:
         self.px, self.measured, self.first_ratio = w * h, None, None
         log.info("底图 %dx%d: 按尺寸估 %s 出帧是实时的 %.2f 倍", w, h, self.spec.label, self.spec.speed_at(self.px))
@@ -385,6 +416,11 @@ class Engine:
             env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).rstrip(":")
         script = self.spec.h3_motion_script(self.work / "h3") if self.spec.kind == "h3" else None
         self.motion = script is not None
+        if self.spec.kind == "s3" and os.environ.get("S3_ACTIONS", "1") != "0" and self._s3_has_actions():
+            path = self.work / "actions.json"
+            path.write_text(json.dumps([S3_ACTIONS[k] for k in S3_ACTION_KEYS]))
+            env["LOCAVATAR_LIVE_ACTIONS"] = str(path)
+            self.motion = True
         if self.spec.kind == "h3":
             if script is None:
                 log.warning("h3_live_worker.py 里没找到要改的那一行 (上游改过?), 用原版, 这一场换不了动作")
@@ -427,7 +463,10 @@ class Engine:
             if audio is not None:
                 req["audio"] = str(audio)
             if motion and self.motion:
-                req["motion"] = self.spec.motion_prompt(motion, quiet=audio is None)
+                if self.spec.kind == "h3":
+                    req["motion"] = self.spec.motion_prompt(motion, quiet=audio is None)
+                elif motion in S3_ACTIONS:
+                    req["action"] = S3_ACTION_KEYS.index(motion)
             self.proc.stdin.write((json.dumps(req) + "\n").encode())
             await self.proc.stdin.drain()
             frame_bytes = self.width * self.height * 3
@@ -957,7 +996,12 @@ class Session:
         """换动作。正在说话 (或攒着话、排着段) 就用在下一段话上; 屏上空着就单独画一段不出声的动作片段。"""
         if not self.engine.motion:
             return
-        text = str(msg.get("text") or "").strip()[:200]
+        if self.engine.spec.kind == "s3":
+            text = str(msg.get("key") or "")              # S3 只能做开播时编码好的那几个 (动作表的 key)
+            if text not in S3_ACTIONS:
+                return
+        else:
+            text = str(msg.get("text") or "").strip()[:200]
         if not text:
             return
         self.next_motion = (text, time.monotonic())

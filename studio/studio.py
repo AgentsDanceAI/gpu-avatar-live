@@ -608,8 +608,8 @@ def ticket_ok(t: str) -> bool:
 
 
 class Worker:
-    def __init__(self, ws: web.WebSocketResponse, name: str, v: int = 1):
-        self.ws, self.name, self.v = ws, name[:80], v
+    def __init__(self, ws: web.WebSocketResponse, name: str, v: int = 1, engine: str = ""):
+        self.ws, self.name, self.v, self.engine = ws, name[:80], v, engine
         self.lock = asyncio.Lock()
 
     async def send(self, data) -> None:
@@ -682,6 +682,8 @@ class Room:
             await self._start_vidu()
         else:
             await self._start_gpu()
+            if self.motion_ok:                          # 显卡机说能做动作 (打过补丁的 S3 / H3): 人设里换成「会做这些动作」
+                self.persona = self.persona.replace(ACT_NO, ACT_YES.format(acts="、".join(a["label"] for a in ACT.values())))
         self.brain = Brain(self.voice, self.persona, self._audio, self._text, self._done, self._mic_event)
         try:
             await self.brain.connect()
@@ -849,9 +851,13 @@ class Room:
             label = phrase[:30]
         if not phrase:
             return False
-        # 自动的 (打招呼、谢礼物) 只挂到她接下来那句话上; 手点的没在说话就马上单独做
-        await self.send({"type": "motion", "text": phrase, "seconds": 3, "next": auto})
-        self.note("motion", ("自动 · " if auto else "") + "动作: " + label)
+        w = self.worker
+        if w is not None and w.engine == "s3" and key not in ACT:
+            return False                                # 显卡 S3 只能做开播时编码好的那几个 (动作表), 自己写的做不了
+        # 自动的 (打招呼) 只挂到她接下来那句话上; 手点的 / 礼物 / 说到的, 没在说话就马上单独做一段
+        await self.send({"type": "motion", "key": key, "text": phrase, "seconds": 3, "next": auto and key == "wave"})
+        a = ACT.get(key)
+        self.note("motion", ("自动 · " if auto else "") + "动作: " + (f"{a['emoji']} {a['label']}" if a else label))
         return True
 
     async def speak(self, text: str) -> None:
@@ -937,8 +943,6 @@ class Room:
                 while not self.queue.empty() and len(events) < 40:
                     events.append(self.queue.get_nowait())
                 text, song = self.plan(events)
-                if text and self.renderer == "gpu" and any(e["kind"] == "gift" for e in events):
-                    await self.act("heart", auto=True)          # 道谢礼物那句比个心
                 if text:
                     await self.speak(text)
                 if song:
@@ -962,7 +966,7 @@ class Room:
             self.queue.put_nowait(item)
         except asyncio.QueueFull:
             return False
-        if self.renderer == "vidu":         # 动作马上发 (平台做出来还要约 4 秒), 回话照常排队
+        if self.renderer == "vidu" or self.motion_ok:   # 动作马上发 (Vidu 约 4 秒做出来, 显卡用在下一段), 回话照常排队
             k = detect_action(item["text"]) if kind == "comment" else GIFT_ACT.get(item["gift"], "heart") if kind == "gift" else ""
             if k:
                 asyncio.create_task(self.act(k, auto=True))
@@ -1231,7 +1235,7 @@ async def worker_ws(request: web.Request):
     except Exception:  # noqa: BLE001
         await ws.close()
         return ws
-    me = Worker(ws, str(hello.get("name") or "gpu"), int(hello.get("v") or 1))
+    me = Worker(ws, str(hello.get("name") or "gpu"), int(hello.get("v") or 1), str(hello.get("engine") or ""))
     old, app["s"].worker = app["s"].worker, me
     if old is not None:
         await old.ws.close()
