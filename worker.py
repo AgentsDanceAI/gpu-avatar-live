@@ -256,7 +256,7 @@ class EngineSpec:
 
     @property
     def idle_start_s(self) -> float:   # 屏上空着、这句还没说完: 等多久就先画攒到的
-        return 2.5
+        return float(os.environ.get("IDLE_START_S") or (2.5 if self.kind == "h3" else 0.6))
 
     @property
     def pull(self) -> bool:

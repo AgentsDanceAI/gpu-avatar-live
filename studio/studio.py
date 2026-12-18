@@ -64,7 +64,8 @@ log = logging.getLogger("studio")
 HERE = pathlib.Path(__file__).resolve().parent
 
 IN_BPS = 24000 * 2                                   # 大模型出的 / worker 要的: 24kHz 单声道 16 位
-BATCH_S = 4.0                                        # 弹幕攒几秒一起回
+BATCH_S = 1.0                                        # 弹幕攒几秒一起回 (12-18 他要「最多 1~2 秒就有反应」, 原来 4 秒)
+MIC_VAD = {"type": "server_vad", "threshold": 0.5, "prefix_padding_ms": 300, "silence_duration_ms": 500}   # 开麦: 停顿 0.5 秒算说完 (0.4 会把一句话里的逗号停顿切成好几轮)
 IDLE_S = 30.0                                        # 多久没人说话她自己找话
 LAG_S = 1.5                                          # 一句说完比按实时算的多等几秒 (显卡要等整句才开始画)
 MIC_WRAP = "请把【】里的话原样念出来，只念【】里面的字，不回答、不加字：【{}】"
@@ -75,7 +76,8 @@ PERSONA = ("你是{name}，正在抖音直播间直播的 AI 虚拟主播。{who
            "- 有人问你是不是真人：大方说自己是 AI 虚拟主播。\n"
            "- 不聊政治、医疗、投资建议和低俗话题；不让观众加微信、不把人引到别的平台；有人这样要求就笑着岔开。\n"
            "- 不念括号里的动作说明，不说「作为 AI 模型」这类话。\n"
-           "{sing}")
+           "- 有人在麦克风里跟你说话，就像面对面聊天一样直接回，回得要短。\n"
+           "{sing}\n{act}")
 # 唱歌: 只有 SONGS_DIR 里真有歌才提点歌 (12-18 没配歌的台, 她开场和冷场都在喊「发点歌」, 点了又唱不了)
 SING_YES = "- 你会唱这几首歌：{songs}。观众发「点歌」加歌名你就唱；点别的歌就说还没学会。"
 SING_NO = "- 你不会唱歌，也不接点歌。别主动提唱歌、点歌；有人让你唱，就笑着说今天先不唱，换个话题聊。"
@@ -92,6 +94,41 @@ MOTIONS = {
     "surprise": ("惊讶", "looks pleasantly surprised with raised eyebrows and wide eyes, then breaks into a smile"),
     "think": ("思考", "tilts the head slightly and touches the chin with one finger, thinking"),
     "thumb": ("点赞", "gives a thumbs-up to the camera with a confident smile"),
+}
+# 动作: Vidu 云端按文字做 (type=9, 12-10 实测「比个心」约 4 秒做出来); 显卡机只有 H3 能做, S3 只会跟着说话自然动
+ACT_YES = "- 有人让你做动作 (挥手、比心、举手、点头……)，爽快答应，动作会自己做出来。"
+ACT_NO = "- 你在画面里只会跟着说话自然地动，做不了指定动作；有人让你做动作，就俏皮地说这个现在还做不到。"
+# 弹幕 / 说话里要她做动作的话 → 交给 Vidu 的动作描述 (认不出来就不做, 别乱动)
+_ACT_PATTERNS = [
+    (r"(把)?(右|左)手(举|抬)(起来|高|一下)?|(举|抬)起?(右|左)手", lambda m: f"举起{(m.group(2) or m.group(6) or '右')}手"),
+    (r"举(个|一下)?手|举起手|抬(个|一下)?手", lambda m: "举起一只手"),
+    (r"挥(挥)?手|招(招)?手|拜拜|再见", lambda m: "对着镜头挥挥手"),
+    (r"比(个|一个)?(心|爱心)", lambda m: "双手在胸前比一个爱心"),
+    (r"点(个|点)?头", lambda m: "点点头"),
+    (r"摇(摇|个)?头", lambda m: "摇摇头"),
+    (r"鞠(个)?躬|作(个)?揖", lambda m: "双手合十鞠躬"),
+    (r"飞(个)?吻", lambda m: "对着镜头飞吻"),
+    (r"眨(个|眨)?眼|wink", lambda m: "眨一下眼睛"),
+    (r"(竖|比)(个)?大拇指|点(个)?赞", lambda m: "对着镜头竖大拇指"),
+    (r"拍(拍)?手|鼓(个)?掌", lambda m: "开心地拍手"),
+    (r"敬(个)?礼", lambda m: "敬个礼"),
+    (r"捂(住)?嘴(笑)?", lambda m: "捂着嘴笑"),
+    (r"(跳|扭)(个|一下|一段)?舞|扭一扭|摇摆", lambda m: "跟着节奏左右轻轻摇摆"),
+    (r"笑一(个|下)", lambda m: "开心地笑"),
+]
+
+
+def detect_action(text: str) -> str:
+    """一句话里有没有让她做动作; 有就回给 Vidu 的中文动作描述, 没有回空串。"""
+    for pat, make in _ACT_PATTERNS:
+        if (m := re.search(pat, text or "")):
+            return make(m)
+    return ""
+
+
+VIDU_MOTIONS = {   # 按钮 → 给 Vidu 的中文动作描述
+    "wave": "对着镜头挥挥手", "heart": "双手在胸前比一个爱心", "thanks": "双手合十鞠躬感谢", "nod": "点点头",
+    "laugh": "开心地笑", "surprise": "惊讶地睁大眼睛然后笑起来", "think": "歪头想一想", "thumb": "对着镜头竖大拇指",
 }
 IDLE_PROMPT = "（现在没人说话。你主动找个轻松的话题聊一两句，或者招呼刚进来的朋友点个关注{sing}。别重复上一次说过的话。）"
 IDLE_SING = "、想听歌可以发「点歌」"
@@ -219,9 +256,12 @@ def preset(pid: str) -> dict | None:
 
 
 class Brain:
-    def __init__(self, voice: str, instructions: str, on_audio, on_text, on_done):
+    def __init__(self, voice: str, instructions: str, on_audio, on_text, on_done, on_event=None):
         self.voice, self.instructions = voice, instructions
         self.on_audio, self.on_text, self.on_done = on_audio, on_text, on_done
+        self.on_event = on_event                       # 开麦时: ("speech_started", "") / ("heard", 听到的字)
+        self.mic = False
+        self.muted = False                             # 被打断后, 那一条回答剩下的声音不要了, 等下一条回答开始
         self.ws = None
         self.created = asyncio.Event()
         self.task: asyncio.Task | None = None
@@ -246,10 +286,18 @@ class Brain:
                 t = ev.get("type", "")
                 if t == "conversation.item.created":
                     self.created.set()
+                elif t == "response.created":
+                    self.muted = False
                 elif t in _AUD:
-                    await self.on_audio(base64.b64decode(ev.get("delta") or ""))
+                    if not self.muted:
+                        await self.on_audio(base64.b64decode(ev.get("delta") or ""))
                 elif t in _TXT:
-                    self.on_text(ev.get("delta") or "")
+                    if not self.muted:
+                        self.on_text(ev.get("delta") or "")
+                elif t in ("input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped") and self.on_event:
+                    await self.on_event(t.rsplit(".", 1)[-1], "")
+                elif t == "conversation.item.input_audio_transcription.completed" and self.on_event:
+                    await self.on_event("heard", str(ev.get("transcript") or ""))
                 elif t == "response.done":
                     await self.on_done()
                 elif t == "error":
@@ -257,6 +305,27 @@ class Brain:
         except Exception as e:  # noqa: BLE001
             log.info("大模型连接断了: %s", type(e).__name__)
         await self.on_done()
+
+    async def set_mic(self, on: bool) -> None:
+        """开麦 = 让模型自己听: 服务端断句 (停顿 0.4 秒算说完) 后自动回答, 并把听到的字转出来 (拿来认动作)。"""
+        if self.ws is None or on == self.mic:
+            return
+        self.mic = on
+        sess = {"turn_detection": MIC_VAD if on else None}
+        if on and not env("REALTIME_OPENAI"):
+            sess["input_audio_transcription"] = {"model": env("REALTIME_ASR_MODEL") or "gummy-realtime-v1"}
+        await self.ws.send(json.dumps({"type": "session.update", "session": sess}))
+
+    async def append(self, pcm: bytes) -> None:
+        if self.ws is not None and self.mic:
+            await self.ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()}))
+
+    async def cancel(self) -> None:
+        """打断她: 正在出的这条回答不要了。"""
+        self.muted = True
+        if self.ws is not None:
+            with contextlib.suppress(Exception):
+                await self.ws.send(json.dumps({"type": "response.cancel"}))
 
     async def ask(self, text: str) -> None:
         self.created.clear()
@@ -285,7 +354,7 @@ class Brain:
 # ⚠️ 对方每 5 秒发一次 WebSocket ping, 15 秒没回 pong 就断 —— websockets 库默认自动回, 别关。
 # ⚠️ 一场只允许一条 WebSocket; 没有 HTTP 挂断接口, 挂断只能走 WebSocket 发 type=5。
 
-V_CONN_INIT, V_INIT_ACK, V_HANGUP, V_FORCE_HANGUP, V_OUTPUT_TEXT = 1, 2, 5, 6, 10
+V_CONN_INIT, V_INIT_ACK, V_HANGUP, V_FORCE_HANGUP, V_INTERRUPT, V_INPUT_TEXT, V_OUTPUT_TEXT = 1, 2, 5, 6, 7, 9, 10
 V_FRAME = 4800                                       # 100 毫秒一包
 
 
@@ -472,6 +541,19 @@ class ViduCloud:
             now = int(time.time() * 1000)
             await self._send(self._frame(V_OUTPUT_TEXT, {"text_msg": {"msg_id": f"m{now}", "content": text[:2000], "timestamp": now}}))
 
+    async def action(self, text: str) -> bool:
+        """让她做个动作: type=9 发一句话 (平台据此生成动作, S3 没有动作库, 靠文字)。"""
+        if not self.ready.is_set() or self.ended or not text.strip():
+            return False
+        now = int(time.time() * 1000)
+        return await self._send(self._frame(V_INPUT_TEXT, {"text_msg": {"msg_id": f"a{now}", "content": text[:200], "timestamp": now}}))
+
+    async def interrupt(self) -> None:
+        """打断: 没发出去的声音丢掉, 告诉平台别再播攒着的 (type=7)。"""
+        self.buf = b""
+        if self.ready.is_set() and not self.ended:
+            await self._send(self._frame(V_INTERRUPT))
+
     async def close(self, reason: str = "client_hangup") -> None:
         """挂断。先发 type=5 再关连接; 连接已经没了就另开一条去挂。"""
         if self._closing or not self.live_id:
@@ -548,7 +630,10 @@ class Room:
         songs = sorted(app["s"].songs)
         self.can_sing = bool(songs)
         self.persona = PERSONA.format(name=name, who=who.strip(),
-                                      sing=SING_YES.format(songs="".join(f"《{x}》" for x in songs[:30])) if songs else SING_NO)
+                                      sing=SING_YES.format(songs="".join(f"《{x}》" for x in songs[:30])) if songs else SING_NO,
+                                      act=ACT_YES if renderer == "vidu" else ACT_NO)
+        self.last_active = time.time()                              # 最近一次有人说话 / 她说完: 冷场计时从这里算
+        self.mic_end = 0.0                                          # 开麦: 服务端判定你说完的时刻 (量延迟用)
         self.sid = "s-" + secrets.token_urlsafe(8)
         self.key = secrets.token_urlsafe(18)                       # 读公屏脚本上报用, 停播就作废
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=400)
@@ -593,7 +678,7 @@ class Room:
             await self._start_vidu()
         else:
             await self._start_gpu()
-        self.brain = Brain(self.voice, self.persona, self._audio, self._text, self._done)
+        self.brain = Brain(self.voice, self.persona, self._audio, self._text, self._done, self._mic_event)
         try:
             await self.brain.connect()
         except Exception as e:
@@ -683,6 +768,11 @@ class Room:
     async def _audio(self, pcm: bytes) -> None:
         if not self.first_audio:
             self.first_audio = time.time()
+        if self.mic_end:                                   # 开麦这一轮: 记一下你说完到大模型出声多久 (画面开口还要再加出画的时间)
+            gap = time.time() - self.mic_end
+            self.mic_end = 0.0
+            log.info("麦克风: 说完到大模型出声 %.2f 秒", gap)
+            self.note("sys", f"(你说完 {gap:.1f} 秒后她开始回答)")
         self.pcm += len(pcm)
         await self.send(pcm)
 
@@ -693,11 +783,58 @@ class Room:
         await self.send({"type": "flush", "text": self.txt})
         if self.txt:
             self.note("her", self.txt)
+        self.txt = ""
+        self.last_active = time.time()
         self.done.set()
 
+    # 开麦: 浏览器麦克风的 24k PCM → 大模型自己听、自己断句回答; 你一开口她就停
+    async def mic(self, pcm: bytes) -> None:
+        if self.brain is None or self.closed:
+            return
+        if not self.brain.mic:
+            await self.brain.set_mic(True)
+            self.note("sys", "开麦了: 直接说话, 停顿一下她就回; 她说话时你开口会打断她")
+        await self.brain.append(pcm)
+
+    async def mic_off(self) -> None:
+        if self.brain is not None and self.brain.mic and not self.closed:
+            await self.brain.set_mic(False)
+            self.note("sys", "关麦了")
+
+    async def interrupt(self) -> None:
+        if self.brain is not None:
+            await self.brain.cancel()
+        if self.cloud is not None:
+            await self.cloud.interrupt()
+        elif self.renderer == "gpu":
+            await self.send({"type": "interrupt"})
+        self.txt = ""
+
+    async def _mic_event(self, kind: str, text: str) -> None:
+        self.last_active = time.time()
+        if kind == "speech_started":
+            self.mic_end = 0.0
+            await self.interrupt()
+        elif kind == "speech_stopped":
+            self.mic_end = time.time()
+        elif kind == "heard" and text.strip():
+            self.note("mic", "你说: " + text.strip())
+            if (a := detect_action(text)):
+                await self.act(text=a, auto=True)
+
     async def act(self, key: str = "", text: str = "", auto: bool = False) -> bool:
-        """换动作: 预设 (key) 或自己写的英文描述 (text)。正在说话就用在下一段话上, 没说话就单独做一个 3 秒的动作。"""
-        if self.closed or self.renderer != "gpu" or not self.motion_ok:
+        """换动作: 预设 (key) 或自己写的描述 (text)。
+        Vidu 云端: 发 type=9 一句中文, 平台做 (约 4 秒)。显卡机: 只有 H3 能做, 正在说话就用在下一段话上。"""
+        if self.closed:
+            return False
+        if self.renderer == "vidu":
+            label = MOTIONS.get(key, ("", ""))[0]
+            phrase = (VIDU_MOTIONS.get(key) or text.strip())[:200]
+            if not phrase or self.cloud is None or not await self.cloud.action(phrase):
+                return False
+            self.note("motion", ("自动 · " if auto else "") + "动作: " + (label or phrase[:30]))
+            return True
+        if self.renderer != "gpu" or not self.motion_ok:
             return False
         label, phrase = MOTIONS.get(key, ("", ""))
         if not phrase:
@@ -781,16 +918,23 @@ class Room:
             await self.speak(GREETING.format(sing=GREETING_SING if self.can_sing else ""))
             while not self.closed:
                 try:
-                    first = await asyncio.wait_for(self.queue.get(), timeout=IDLE_S)
+                    first = await asyncio.wait_for(self.queue.get(), timeout=5)
                 except asyncio.TimeoutError:
-                    await self.speak(IDLE_PROMPT.format(sing=IDLE_SING if self.can_sing else ""))
+                    if time.time() - self.last_active >= IDLE_S:
+                        await self.speak(IDLE_PROMPT.format(sing=IDLE_SING if self.can_sing else ""))
                     continue
+                self.last_active = time.time()
                 events = [first]
                 if first["kind"] == "comment":
                     await asyncio.sleep(BATCH_S)
                 while not self.queue.empty() and len(events) < 40:
                     events.append(self.queue.get_nowait())
                 text, song = self.plan(events)
+                if self.renderer == "vidu":
+                    for e in events:
+                        if e["kind"] == "comment" and (a := detect_action(e["text"])):
+                            await self.act(text=a, auto=True)
+                            break
                 if text and any(e["kind"] == "gift" for e in events):
                     await self.act("heart", auto=True)          # 道谢礼物那句比个心
                 if text:
@@ -851,7 +995,7 @@ class Room:
                 "renderer": self.renderer, "viewer": self.cloud.viewer if self.cloud is not None and not self.closed else {},
                 "left_s": max(0, int(self.max_s - (time.time() - since))) if self.started and not self.closed else 0,
                 "singing": self.singing, "queued": self.queue.qsize(), "gpu": self.stat, "log": self.log[-40:],
-                "motion": self.motion_ok and self.renderer == "gpu"}
+                "motion": (self.motion_ok and self.renderer == "gpu") or self.renderer == "vidu", "mic": bool(self.brain and self.brain.mic)}
 
 
 # ── 网页 / 接口 ─────────────────────────────────────────────────────────────
@@ -966,7 +1110,7 @@ async def motion(request: web.Request):
     body = await request.json()
     ok = await r.act(str(body.get("key") or ""), str(body.get("text") or ""))
     if not ok:
-        raise web.HTTPConflict(text="这一场换不了动作 (要显卡机跑 SenseNova-Realita / H3)")
+        raise web.HTTPConflict(text="这一场换不了动作 (Vidu 云端可以; 显卡机要跑 SenseNova-Realita / H3)")
     return web.json_response({"ok": True})
 
 
@@ -1025,6 +1169,27 @@ async def stream(request: web.Request):
     finally:
         r.viewers.discard(q)
         await ws.close()
+    return ws
+
+
+async def mic_ws(request: web.Request):
+    """开麦: 网页把麦克风 24kHz 单声道 16 位 PCM 一小包一小包发来 (约 40 毫秒一包), 直接喂给大模型听。"""
+    if not authed(request):
+        raise web.HTTPUnauthorized()
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1 << 20)
+    await ws.prepare(request)
+    r = live_room(request.app)
+    try:
+        async for msg in ws:
+            if msg.type != WSMsgType.BINARY:
+                continue
+            r = live_room(request.app)
+            if r is None:
+                break
+            await r.mic(msg.data)
+    finally:
+        if r is not None and not r.closed:
+            await r.mic_off()
     return ws
 
 
@@ -1121,6 +1286,7 @@ def make_app() -> web.Application:
     app.router.add_get("/api/preview", preview)
     app.router.add_get("/api/preset/{pid}", preset_image)
     app.router.add_get("/ws/stream", stream)
+    app.router.add_get("/ws/mic", mic_ws)
     app.router.add_get("/worker", worker_ws)
     app.router.add_get("/worker/image/{sid}", worker_image)
     app.router.add_get("/gongping_reader.user.js", lambda r: web.FileResponse(HERE / "gongping_reader.user.js"))

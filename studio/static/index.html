@@ -9,8 +9,12 @@
   body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
   header { display: flex; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   header h1 { font-size: 16px; margin: 0 8px 0 0; }
-  main { display: grid; grid-template-columns: minmax(300px, 420px) 1fr; gap: 16px; padding: 16px; }
-  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  main { --side: 420px; display: grid; grid-template-columns: var(--side) 10px minmax(0, 1fr) 10px var(--side); gap: 6px; padding: 16px; align-items: start; }
+  .gutter { align-self: stretch; cursor: col-resize; border-radius: 4px; position: relative; min-height: 200px; }
+  .gutter::after { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: var(--line); border-radius: 1px; }
+  .gutter:hover::after, .gutter.drag::after { background: var(--hot); }
+  body.dragging { cursor: col-resize; user-select: none; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } .gutter { display: none; } }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
   label { display: block; color: var(--dim); font-size: 12px; margin: 10px 0 4px; }
   input, select, textarea { width: 100%; background: #0d0d11; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
@@ -22,10 +26,11 @@
   button.act { background: var(--hot); color: #fff; border: 0; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; }
   button.ghost { background: none; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; }
   button:disabled { opacity: .45; cursor: default; }
-  /* 右边: 画面 (竖屏 2:3) 和操作区并排, 弹幕 / 礼物 / 照着说就在画面旁边 */
-  .liveRow { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
-  .stageCol { flex: 0 0 auto; max-width: 100%; }
-  .ctlCol { flex: 1 1 300px; min-width: 280px; }
+  .stageCol { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+  .stageCol .stat, .stageCol .tools { width: 100%; justify-content: center; text-align: center; }
+  .ctlCol { min-width: 0; }
+  button.mic { width: 100%; padding: 12px; font-size: 15px; }
+  button.mic.on { background: var(--ok); color: #06261d; }
   .stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; align-items: center;
            height: min(80vh, 900px); aspect-ratio: 2 / 3; max-width: 100%; }
   .stage video, .stage img { width: 100%; height: 100%; background: #000; object-fit: contain; }
@@ -37,14 +42,15 @@
   .log .her { color: var(--ink); }
   .log .gift { color: #ffc24b; }
   .log .motion { color: #9be7a1; }
+  .log .mic { color: #8fd3ff; }
   .thumb { width: 64px; height: 96px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
   .presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; max-height: 296px; overflow: auto; padding: 2px; }
   .presets button { background: none; border: 2px solid transparent; border-radius: 8px; padding: 0 0 2px; color: var(--dim); font-family: inherit; font-size: 11px; line-height: 1.3; cursor: pointer; }
   .presets button.on { border-color: var(--hot); color: var(--ink); }
   .presets img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; display: block; margin-bottom: 2px; background: #0d0d11; }
   [hidden] { display: none !important; }
-  body.clean header, body.clean .side, body.clean .stat, body.clean .log, body.clean .tools, body.clean .ctlCol { display: none; }
-  body.clean main, body.clean .liveRow { display: block; padding: 0; }
+  body.clean header, body.clean .side, body.clean .stat, body.clean .log, body.clean .tools, body.clean .ctlCol, body.clean .gutter { display: none; }
+  body.clean main { display: block; padding: 0; }
   body.clean .stage { border-radius: 0; height: 100vh; width: 100vw; aspect-ratio: auto; }
 </style>
 
@@ -74,8 +80,8 @@
     </div>
   </div>
 
-  <div class="liveRow">
-    <div class="stageCol">
+  <div class="gutter" data-g="l" title="拖动调宽窄 (左右一起变)"></div>
+  <div class="stageCol">
       <div class="stage">
         <video id="video" autoplay playsinline muted hidden></video>
         <video id="rtc" autoplay playsinline muted hidden></video>
@@ -84,17 +90,20 @@
       </div>
       <div class="stat" id="stat"></div>
       <div class="row tools" style="margin-top:8px"><button class="ghost fit" id="sound">开声音</button><button class="ghost fit" id="clean">只留画面 (Esc 退出, 给直播伴侣抓窗口用)</button></div>
-    </div>
-    <div class="ctlCol">
+  </div>
+  <div class="gutter" data-g="r" title="拖动调宽窄 (左右一起变)"></div>
+  <div class="ctlCol">
       <div class="card" id="live" hidden>
+        <button class="ghost mic" id="mic">🎙 开麦跟她说话</button>
+        <label id="micTip">说完停一下她就回; 她说话时你一开口她就停 (戴耳机, 不然她会听到自己的声音)</label>
         <label>弹幕</label>
         <div class="row"><input id="cUser" placeholder="昵称" class="fit" style="width:96px"><input id="cText" placeholder="说点什么"><button class="ghost fit" id="cSend">发</button></div>
         <label>礼物</label>
         <div class="row"><input id="gUser" placeholder="昵称" class="fit" style="width:96px"><input id="gName" value="小心心"><input id="gCount" type="number" min="1" value="1" class="fit" style="width:64px"><button class="ghost fit" id="gSend">送</button></div>
         <div id="motionBox" hidden>
-          <label>让她做个动作 (SenseNova-Realita / H3; 正在说话就用在下一句上)</label>
+          <label id="motionTip">让她做个动作 (弹幕和你说的话里有「挥手、比心、举右手…」也会自动做)</label>
           <div class="row wrap" id="motions"></div>
-          <div class="row"><input id="motionText" placeholder="自己写 (英文更准): waves both hands excitedly"><button class="ghost fit" id="motionSend">做</button></div>
+          <div class="row"><input id="motionText" placeholder="自己写: 举起右手 / 双手比个大爱心"><button class="ghost fit" id="motionSend">做</button></div>
         </div>
         <label>让她照着说</label>
         <div class="row"><input id="sayText" placeholder="原话"><button class="ghost fit" id="saySend">说</button></div>
@@ -102,7 +111,6 @@
         <div class="row"><input id="ingest" readonly><button class="ghost fit" id="copy">复制</button></div>
       </div>
       <div class="log" id="log"></div>
-    </div>
   </div>
 </main>
 
@@ -135,6 +143,7 @@
     if (sel.selectedOptions[0]?.disabled) sel.value = s.vidu && !w.online ? "vidu" : "gpu";
     const can = sel.value === "vidu" ? s.vidu : w.online;
     $("#start").disabled = !!r.on || !can; $("#stop").disabled = !r.on; $("#live").hidden = !r.on; $("#motionBox").hidden = !r.motion;
+    if (!r.on && mic.on) micStop();
     $("#ingest").value = s.ingest_key ? `${location.origin}/api/ingest?key=${s.ingest_key}` : "";
     const g = r.gpu || {};
     $("#top").textContent = [!w.enabled ? "" : w.online ? `显卡机: ${w.name}` : "显卡机没连上 (worker.py 没在跑?)",
@@ -289,6 +298,65 @@
   const act = (body) => api("/api/motion", body).then(() => refresh()).catch((e) => say("动作没发出去: " + e.message));
   $("#motionSend").onclick = () => $("#motionText").value.trim() && act({ text: $("#motionText").value }).then(() => { $("#motionText").value = ""; });
   $("#motionText").onkeydown = (e) => { if (e.key === "Enter") $("#motionSend").click(); };
+
+  /* ── 拖拽调宽: 左右两栏一样宽, 拖哪条都一起变 (宽度记在这台电脑上) ── */
+  const mainEl = document.querySelector("main");
+  const savedSide = +localStorage.getItem("studio.side");
+  if (savedSide) mainEl.style.setProperty("--side", savedSide + "px");
+  document.querySelectorAll(".gutter").forEach((g) => g.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); g.setPointerCapture(e.pointerId); g.classList.add("drag"); document.body.classList.add("dragging");
+    const box = mainEl.getBoundingClientRect(), pad = 16;
+    let w = 0;
+    const move = (ev) => {
+      w = g.dataset.g === "l" ? ev.clientX - box.left - pad : box.right - pad - ev.clientX;
+      w = Math.round(Math.max(260, Math.min(w, (box.width - 2 * pad - 360) / 2)));
+      mainEl.style.setProperty("--side", w + "px");
+    };
+    g.addEventListener("pointermove", move);
+    g.addEventListener("pointerup", () => {
+      g.removeEventListener("pointermove", move); g.classList.remove("drag"); document.body.classList.remove("dragging");
+      if (w) localStorage.setItem("studio.side", w);
+    }, { once: true });
+  }));
+
+  /* ── 开麦: 麦克风 → 24kHz 单声道 16 位 PCM (40 毫秒一包) → /ws/mic; 大模型自己听、停顿 0.4 秒算说完, 你一开口她就停 ── */
+  const mic = { on: false, ws: null, ctx: null, stream: null };
+  const WORKLET = `class P extends AudioWorkletProcessor {
+    constructor() { super(); this.b = new Int16Array(960); this.n = 0; }
+    process(inputs) {
+      const ch = inputs[0] && inputs[0][0];
+      if (ch) for (let k = 0; k < ch.length; k++) {
+        const v = Math.max(-1, Math.min(1, ch[k]));
+        this.b[this.n++] = v < 0 ? v * 0x8000 : v * 0x7fff;
+        if (this.n === 960) { this.port.postMessage(this.b.buffer.slice(0)); this.n = 0; }
+      }
+      return true;
+    }
+  }
+  registerProcessor("pcm24k", P);`;
+  function micUi() { $("#mic").classList.toggle("on", mic.on); $("#mic").textContent = mic.on ? "🎙 麦克风开着 · 点一下关" : "🎙 开麦跟她说话"; }
+  function micStop() {
+    mic.on = false;
+    try { mic.ws?.close(); } catch (_e) {}
+    mic.ws = null;
+    mic.stream?.getTracks().forEach((t) => t.stop()); mic.stream = null;
+    try { mic.ctx?.close(); } catch (_e) {}
+    mic.ctx = null; micUi();
+  }
+  async function micStart() {
+    mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    mic.ctx = new AudioContext({ sampleRate: 24000 });
+    await mic.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+    const node = new AudioWorkletNode(mic.ctx, "pcm24k"), mute = mic.ctx.createGain();
+    mute.gain.value = 0;                                    // 接到输出才会跑, 但音量 0: 不会从喇叭听到自己
+    mic.ctx.createMediaStreamSource(mic.stream).connect(node); node.connect(mute); mute.connect(mic.ctx.destination);
+    const ws = mic.ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/mic");
+    ws.binaryType = "arraybuffer";
+    node.port.onmessage = (e) => { if (ws.readyState === 1) ws.send(e.data); };
+    ws.onclose = () => { if (mic.ws === ws) micStop(); };
+    mic.on = true; micUi();
+  }
+  $("#mic").onclick = () => (mic.on ? micStop() : micStart().catch((e) => { say("开不了麦: " + e.message); micStop(); }));
 
   $("#sound").onclick = () => {
     soundOn = !soundOn; $("#video").muted = !soundOn; $("#sound").textContent = soundOn ? "关声音" : "开声音";
