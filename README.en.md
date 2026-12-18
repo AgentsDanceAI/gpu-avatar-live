@@ -327,6 +327,7 @@ No GPU, or just want to try it first? The studio can render with Vidu's open-pla
 | `REALTIME_API_KEY` | required | DashScope or OpenAI key |
 | `AVATAR_SECRET` | one of the two | Own GPU: secret shared with the GPU box |
 | `VIDU_API_KEY` | one of the two | Vidu cloud: Vidu open-platform API key |
+| `VIDU_API_KEYS` | empty | Several Vidu accounts: `name=key,name=key`. Each start checks every account's credit packages and uses the one whose credits expire first among those with at least `VIDU_MIN_CREDITS` (default 60), so expiring credits get spent first; the session is capped at that account's balance (1 credit/s) and the next start moves on to the next account |
 | `VIDU_API_URL` | `https://api.vidu.cn` | Vidu API base (China site) |
 | `VIDU_MODEL` / `VIDU_RESOLUTION` | `vidu-s3` / `720p` | Model and resolution for Vidu cloud |
 | `STUDIO_MAX_SECONDS` | empty | Hard cap per session in seconds, overriding the minutes on the page; for Vidu cloud it counts from session creation |
