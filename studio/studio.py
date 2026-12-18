@@ -52,6 +52,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import pathlib
 import re
@@ -639,6 +640,7 @@ class Room:
                                       act=ACT_YES.format(acts="、".join(a["label"] for a in ACT.values())) if renderer == "vidu" else ACT_NO)
         self.last_active = time.time()                              # 最近一次有人说话 / 她说完: 冷场计时从这里算
         self.mic_end = 0.0                                          # 开麦: 服务端判定你说完的时刻 (量延迟用)
+        self.mic_peak, self.mic_n, self.mic_t = 0, 0, 0.0           # 开麦: 每 5 秒在日志里记一次收到多少包、最大音量 (听不见时先看这个)
         self.last_said, self.idle_said = "", []                     # 冷场找话别老说同一句 (12-18 她连着 4 次说同一句)
         self.sid = "s-" + secrets.token_urlsafe(8)
         self.key = secrets.token_urlsafe(18)                       # 读公屏脚本上报用, 停播就作废
@@ -804,6 +806,15 @@ class Room:
         if not self.brain.mic:
             await self.brain.set_mic(True)
             self.note("sys", "开麦了: 直接说话, 停顿一下她就回; 她说话时你开口会打断她")
+            self.mic_peak, self.mic_n, self.mic_t = 0, 0, time.time()
+        m = memoryview(pcm)[: len(pcm) // 2 * 2].cast("h")
+        if len(m):
+            self.mic_peak = max(self.mic_peak, max(m), -min(m))
+        self.mic_n += 1
+        if time.time() - self.mic_t >= 5:
+            log.info("麦克风: 5 秒收到 %d 包, 最大音量 %.0f dBFS%s", self.mic_n, 20 * math.log10(max(self.mic_peak, 1) / 32768),
+                     " (几乎静音: 浏览器那头没拿到声音)" if self.mic_peak < 330 else "")
+            self.mic_peak, self.mic_n, self.mic_t = 0, 0, time.time()
         await self.brain.append(pcm)
 
     async def mic_off(self) -> None:

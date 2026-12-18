@@ -41,6 +41,12 @@
   .chips button:hover { border-color: var(--hot); }
   .chips button small { color: var(--dim); font-size: 11px; margin-left: 4px; }
   button.mic.on { background: var(--ok); color: #06261d; }
+  #micBox { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+  #micBox[hidden] { display: none; }
+  .lvl { flex: 1; height: 8px; background: #ffffff1a; border-radius: 4px; overflow: hidden; }
+  .lvl i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .08s; }
+  #micDev { flex: 1; min-width: 0; }
+  #micTip.warn { color: #ffb86b; }
   .stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; align-items: center;
            height: min(calc(100vh - 130px), 1100px); aspect-ratio: 2 / 3; max-width: 100%; }
   .stage video, .stage img { width: 100%; height: 100%; background: #000; object-fit: contain; }
@@ -118,6 +124,7 @@
   <div class="ctlCol">
       <div class="card" id="live" hidden>
         <button class="ghost mic" id="mic">🎙 开麦跟她说话</button>
+        <div id="micBox" hidden><div class="lvl" title="麦克风音量: 说话时会跳"><i id="micLvl"></i></div><select id="micDev" title="换麦克风"></select></div>
         <label id="micTip">说完停一下她就回; 她说话时你一开口她就停 (戴耳机)</label>
         <div id="motionBox" hidden>
           <label>动作 (点一下就做, 约 3~4 秒出来; 说到、弹幕提到、送对应礼物也会做)</label>
@@ -340,7 +347,9 @@
   }));
 
   /* ── 开麦: 麦克风 → 24kHz 单声道 16 位 PCM (40 毫秒一包) → /ws/mic; 大模型自己听、停顿 0.4 秒算说完, 你一开口她就停 ── */
-  const mic = { on: false, ws: null, ctx: null, stream: null };
+  const mic = { on: false, ws: null, ctx: null, stream: null, t0: 0, loud: 0, timer: 0 };
+  const MIC_TIP = $("#micTip").textContent;
+  function micTip(text, warn) { $("#micTip").textContent = text; $("#micTip").classList.toggle("warn", !!warn); }
   const WORKLET = `class P extends AudioWorkletProcessor {
     constructor() { super(); this.b = new Int16Array(960); this.n = 0; }
     process(inputs) {
@@ -354,9 +363,23 @@
     }
   }
   registerProcessor("pcm24k", P);`;
-  function micUi() { $("#mic").classList.toggle("on", mic.on); $("#mic").textContent = mic.on ? "🎙 麦克风开着 · 点一下关" : "🎙 开麦跟她说话"; }
+  function micUi() {
+    $("#mic").classList.toggle("on", mic.on); $("#mic").textContent = mic.on ? "🎙 麦克风开着 · 点一下关" : "🎙 开麦跟她说话";
+    $("#micBox").hidden = !mic.on; $("#micLvl").style.width = "0";
+    if (!mic.on) micTip(MIC_TIP);
+  }
+  async function micDevices() {                             // 开麦后才拿得到设备名; 默认的不对 (外接屏 / 耳机没连上) 就在这换
+    const sel = $("#micDev"), now = mic.stream?.getAudioTracks()[0]?.getSettings().deviceId || "";
+    const list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput");
+    sel.innerHTML = "";
+    for (const d of list) { const o = document.createElement("option"); o.value = d.deviceId; o.textContent = d.label || "麦克风"; o.selected = d.deviceId === now; sel.append(o); }
+  }
+  $("#micDev").onchange = (e) => {
+    localStorage.setItem("studio.micDev", e.target.value);
+    micStop(); micStart().catch((err) => { say("开不了麦: " + err.message); micStop(); });
+  };
   function micStop() {
-    mic.on = false;
+    mic.on = false; clearInterval(mic.timer);
     try { mic.ws?.close(); } catch (_e) {}
     mic.ws = null;
     mic.stream?.getTracks().forEach((t) => t.stop()); mic.stream = null;
@@ -364,15 +387,33 @@
     mic.ctx = null; micUi();
   }
   async function micStart() {
-    mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, dev = localStorage.getItem("studio.micDev");
+    if (dev) audio.deviceId = { ideal: dev };
+    mic.stream = await navigator.mediaDevices.getUserMedia({ audio });
     mic.ctx = new AudioContext({ sampleRate: 24000 });
+    if (mic.ctx.state !== "running") await mic.ctx.resume();
     await mic.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
     const node = new AudioWorkletNode(mic.ctx, "pcm24k"), mute = mic.ctx.createGain();
     mute.gain.value = 0;                                    // 接到输出才会跑, 但音量 0: 不会从喇叭听到自己
     mic.ctx.createMediaStreamSource(mic.stream).connect(node); node.connect(mute); mute.connect(mic.ctx.destination);
     const ws = mic.ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/mic");
     ws.binaryType = "arraybuffer";
-    node.port.onmessage = (e) => { if (ws.readyState === 1) ws.send(e.data); };
+    node.port.onmessage = (e) => {
+      if (ws.readyState === 1) ws.send(e.data);
+      const a = new Int16Array(e.data); let p = 0;
+      for (let k = 0; k < a.length; k += 2) { const v = a[k] < 0 ? -a[k] : a[k]; if (v > p) p = v; }
+      const db = p ? 20 * Math.log10(p / 32768) : -100;
+      $("#micLvl").style.width = Math.max(0, Math.min(100, (db + 60) * 100 / 60)) + "%";
+      if (db > -40) mic.loud = Date.now();
+    };
+    mic.t0 = Date.now(); mic.loud = 0;
+    mic.timer = setInterval(() => {                         // 4 秒一点声音都没有 = 浏览器拿到的是静音: 直接告诉他怎么办
+      const tr = mic.stream?.getAudioTracks()[0], name = tr?.label || "麦克风";
+      if (tr?.muted || (!mic.loud && Date.now() - mic.t0 > 4000))
+        micTip(`「${name}」没有声音: 上面换一个麦克风试试; 还不行就打开 系统设置 → 隐私与安全性 → 麦克风, 勾上 Google Chrome, 然后重开 Chrome`, true);
+      else micTip(`用的是「${name}」· 说话时上面的条会跳 · 说完停一下她就回; 她说话时你开口她就停 (戴耳机)`);
+    }, 1000);
+    micDevices().catch(() => {});
     ws.onclose = () => { if (mic.ws === ws) micStop(); };
     mic.on = true; micUi();
   }
