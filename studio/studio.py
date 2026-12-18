@@ -707,7 +707,11 @@ def live_room(app) -> Room | None:
 
 
 async def page(request: web.Request):
-    return web.FileResponse(HERE / "static" / ("index.html" if authed(request) else "login.html"))
+    # 同一个地址按登录态给两张页: 不能用 FileResponse —— 它带 Last-Modified, 登录后刷新时浏览器拿登录页的缓存时间来问,
+    # 回 304 就一直停在登录页 (口令其实对了)。所以每次给全文, 不让缓存。
+    name = "index.html" if authed(request) else "login.html"
+    return web.Response(body=(HERE / "static" / name).read_bytes(), content_type="text/html", charset="utf-8",
+                        headers={"Cache-Control": "no-store"})
 
 
 async def login(request: web.Request):
