@@ -772,7 +772,7 @@ class Room:
             gap = time.time() - self.mic_end
             self.mic_end = 0.0
             log.info("麦克风: 说完到大模型出声 %.2f 秒", gap)
-            self.note("sys", f"(你说完 {gap:.1f} 秒后她开始回答)")
+            self.note("sys", f"(你说完 {gap:.1f} 秒后大模型开始回答; 画面上开口还要再加出画的时间, 显卡约 2 秒)")
         self.pcm += len(pcm)
         await self.send(pcm)
 
