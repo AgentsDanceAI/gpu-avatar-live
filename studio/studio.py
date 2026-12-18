@@ -1043,8 +1043,20 @@ class Room:
 # ── 网页 / 接口 ─────────────────────────────────────────────────────────────
 
 
+LOGIN_DAYS = 30
+
+
+def _login_sig(ts: str) -> str:
+    return hmac.new(env("STUDIO_TOKEN").encode(), b"studio-login:" + ts.encode(), hashlib.sha256).hexdigest()[:32]
+
+
 def authed(request: web.Request) -> bool:
-    return request.cookies.get("studio") in request.app["s"].sessions
+    """登录凭证 = 签发时间 + 用口令签的名, 不存在内存里: 开播台重启不用重新登录 (12-18 一天重启好几次, 他「口令我总忘」);
+    30 天过期, 换口令全部作废。"""
+    ts, _, sig = (request.cookies.get("studio") or "").partition(".")
+    if not ts.isdigit() or time.time() - int(ts) > LOGIN_DAYS * 86400:
+        return False
+    return hmac.compare_digest(sig, _login_sig(ts))
 
 
 def need_auth(handler):
@@ -1072,10 +1084,9 @@ async def login(request: web.Request):
     body = await request.json()
     if not hmac.compare_digest(str(body.get("token") or ""), env("STUDIO_TOKEN")):
         raise web.HTTPForbidden(text="口令不对")
-    sid = secrets.token_urlsafe(24)
-    request.app["s"].sessions.add(sid)
+    ts = str(int(time.time()))
     resp = web.json_response({"ok": True})
-    resp.set_cookie("studio", sid, httponly=True, samesite="Strict", max_age=7 * 86400)
+    resp.set_cookie("studio", f"{ts}.{_login_sig(ts)}", httponly=True, samesite="Strict", max_age=LOGIN_DAYS * 86400)
     return resp
 
 
@@ -1303,7 +1314,6 @@ class State:
     def __init__(self):
         self.worker: Worker | None = None
         self.room: Room | None = None
-        self.sessions: set[str] = set()
         self.songs: dict[str, bytes] = load_songs()
 
 
