@@ -101,18 +101,18 @@ ACT_VIDU = ("- 你在画面里能做任何肢体动作：转圈、跳舞、跪�
             "说「好，我这就……」，动作会自己做出来；绝不说自己做不了、不会、是虚拟的做不到。")
 # 她的回答里有没有答应做动作 (动作表认不出来的那些): 用一个快的小文本模型提炼成一句描述, 交给 Vidu 做
 # 你在麦克风里 / 弹幕里提的动作要求 (12-18 转写换成千问后字都对了, 但她会拒绝「跪下」「翻跟头」, 所以不等她答应)
-ACT_LLM_ASK = ("你判断直播间里这句话是不是在让数字人主播做一个肢体动作。是，就只输出这个动作的简短中文描述"
-               "（15 个字以内，写清楚怎么动，比如「原地慢慢转一圈」「双膝跪下」「向前翻一个跟头」）；不是，就只输出：无")
+ACT_LLM_ASK = ("你判断直播间里这句话是不是在让数字人主播做一个肢体动作（句子可能含少量语音识别同音错字，如「助手」可能是「举右手」、「必须」可能是「比心」、「翻跟都」可能是「翻跟头」）。"
+               "是，就只输出这个动作的简短中文描述（15 个字以内，写清楚怎么动，比如「原地慢慢转一圈」「双膝跪下」「向前翻一个跟头」）；不是，就只输出：无")
 ACT_LLM = ("你判断直播间数字人主播的这句话里有没有答应马上做一个肢体动作。有，就只输出这个动作的简短中文描述"
            "（15 个字以内，写清楚怎么动，比如「原地慢慢转一圈」「双手叉腰」「跳一小段舞」）；没有或者是拒绝，就只输出：无")
 # 动作表: 网页小按钮、礼物、弹幕 / 麦克风里的说法共用这一张 (12-18 他「小按钮直接按, 我知道能做什么就用麦克风说; 弄些小礼物,
 # 一个礼物一个动作, 送礼物 / 麦克风 / 打字都可以做动作」)。Vidu 云端按「描述」做 (type=9, 约 4 秒做出来)。
 # (key, 按钮上的字, 图标, 给 Vidu 的描述, 对应的礼物 (抖音同名礼物 / 网页礼物按钮, 空 = 没有), 认的说法 (正则, 越具体的放越前))
 ACTIONS = [
-    ("right", "举右手", "🙋", "举起右手", "", r"(把)?右手(举|抬)|(举|抬)起?右手"),
-    ("left", "举左手", "🙋", "举起左手", "", r"(把)?左手(举|抬)|(举|抬)起?左手"),
+    ("right", "举右手", "🙋", "举起右手", "", r"(把)?右手(举|抬|伸)|(举|抬|伸)(起|个|一下|下)?右手"),
+    ("left", "举左手", "🙋", "举起左手", "", r"(把)?左手(举|抬|伸)|(举|抬|伸)(起|个|一下|下)?左手"),
     ("bigheart", "大爱心", "💗", "双手举过头顶比一个大爱心", "爱你哟", r"大爱心|头上比心"),
-    ("heart", "比心", "🫶", "双手在胸前比一个爱心", "小心心", r"比(个|一个)?心|笔芯"),
+    ("heart", "比心", "🫶", "双手在胸前比一个爱心", "小心心", r"比(个|一个|一下|下)?(爱)?心|笔芯"),
     ("wave", "挥手", "👋", "对着镜头开心地挥挥手", "抖音", r"挥(挥)?手|招(招)?手|拜拜|再见|举(个|一下)?手|抬(个|一下)?手"),
     ("kiss", "飞吻", "😘", "对着镜头飞吻", "玫瑰", r"飞(个)?吻"),
     ("thumb", "点赞", "👍", "对着镜头竖大拇指", "人气票", r"(竖|比)(个)?大拇指|点(个)?赞"),
@@ -125,7 +125,7 @@ ACTIONS = [
     ("nod", "点头", "🙂", "点点头", "", r"点(个|点|一下)?头"),
     ("shake", "摇头", "🙅", "摇摇头", "", r"摇(摇|个|一下)?头"),
     ("salute", "敬礼", "🫡", "敬个礼", "", r"敬(个)?礼"),
-    ("spin", "转圈", "💫", "原地慢慢转一圈, 转回来面对镜头", "", r"转(个|一|一个)?圈|转个身|转一下身"),
+    ("spin", "转圈", "💫", "原地慢慢转一圈, 转回来面对镜头", "", r"转(个|一|一个|一下|两)?圈|转(个|一下)?身|原地转"),
 ]
 ACT = {k: {"key": k, "label": lb, "emoji": em, "desc": d, "gift": g} for k, lb, em, d, g, _ in ACTIONS}
 GIFT_ACT = {g: k for k, _, _, _, g, _ in ACTIONS if g}
@@ -135,15 +135,23 @@ _ACT_RE = [(k, re.compile(p)) for k, _, _, _, _, p in ACTIONS]
 # 麦克风里很短的一句常被语音转字听错 (12-18 实测: 「举右手」→「助手」、「举左手」→「去左手」、「比心」→「必须」)。
 # 只认「整句就这几个字」的, 免得正常聊天里的「助手」也被当成动作。
 MISHEARD = [("right", r"助手|去右手|曲右手|据右手|足右手|举右首|右手举"), ("left", r"去左手|曲左手|据左手|足左手|举走手|左手举"),
-            ("heart", r"必须|比新|比星|笔心|比芯"), ("thumb", r"点在|电赞|点暂|点个在"), ("bow", r"居功|局功|据功")]
+            ("heart", r"必须|比新|比星|笔心|比芯|比个新|比个星"), ("thumb", r"点在|电赞|点暂|点个在"),
+            ("bow", r"居功|局功|据功"), ("kiss", r"飞哥问|飞问|非吻"), ("spin", r"转全|专圈|转券|转个全")]
 _MISHEARD_RE = [(k, re.compile(rf"^(?:{p})$")) for k, p in MISHEARD]
 
 
 def misheard_action(text: str) -> str:
     t = re.sub(r"[\s，。！？、,.!?~～]", "", text or "")
-    if len(t) > 5:
+    if len(t) > 6:
         return ""
     return next((k for k, rx in _MISHEARD_RE if rx.match(t)), "")
+
+
+def _act_sig(key: str, text: str) -> str:
+    """同一个动作的归一化签名 (表内动作按 key, 自由描述去掉空白和标点), 用于 6 秒内防重复触发。"""
+    if key:
+        return f"k:{key}"
+    return "t:" + re.sub(r"[\s，。！？、,.!?~～]", "", text or "")[:20]
 
 
 async def llm_action(said: str, ask: bool = False) -> str:
@@ -158,9 +166,12 @@ async def llm_action(said: str, ask: bool = False) -> str:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as s:
             async with s.post(url, json=body, headers={"Authorization": f"Bearer {env('REALTIME_API_KEY')}"}) as r:
                 j = await r.json(content_type=None)
+                if r.status != 200:
+                    log.warning("提炼动作接口报错 HTTP %s: %s", r.status, str(j)[:160])
+                    return ""
         out = str(((j.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip().strip("「」\"'。.")
     except Exception as e:  # noqa: BLE001
-        log.info("提炼动作失败: %s", type(e).__name__)
+        log.warning("提炼动作失败: %s", type(e).__name__)
         return ""
     return "" if not out or out.startswith("无") or len(out) > 30 else out
 
@@ -344,6 +355,8 @@ class Brain:
                     await self.on_event(t.rsplit(".", 1)[-1], "")
                 elif t == "conversation.item.input_audio_transcription.completed" and self.on_event:
                     await self.on_event("heard", str(ev.get("transcript") or ""))
+                elif t == "conversation.item.input_audio_transcription.failed":
+                    log.warning("语音转写失败: %s", json.dumps(ev.get("error") or ev, ensure_ascii=False)[:200])
                 elif t == "response.done":
                     await self.on_done()
                 elif t == "error":
@@ -769,7 +782,9 @@ class Room:
         self.mic_peak, self.mic_n, self.mic_t = 0, 0, 0.0           # 开麦: 每 5 秒在日志里记一次收到多少包、最大音量 (听不见时先看这个)
         self.mic_buf, self.mic_total, self.mic_seg0 = bytearray(), 0, -1   # MIC_DEBUG_DIR: 每句话存一个 wav, 查「说得很清楚却认不出」
         self.txt_acted = False                                      # 她这句话里说到的动作已经做了
-        self.last_act = ("", 0.0)                                   # 最近做的动作和时间: 你说的、她答应的是同一个, 只做一次
+        self.txt_llm_n, self.txt_llm_at, self.txt_turn = 0, 0, 0    # 本轮回答已让小模型判过几次 / 判到第几字 / 轮次号
+        self.recent_acts: dict[str, float] = {}                     # 近期触发过的动作签名 → 时间戳 (按动作去重, 6 秒内不吞不同动作)
+        self.last_ask_act_t = 0.0                                   # 最近一次用户/弹幕/按钮触发动作的时间 (防她回答重复双发)
         self.last_said, self.idle_said = "", []                     # 冷场找话别老说同一句 (12-18 她连着 4 次说同一句)
         self.sid = "s-" + secrets.token_urlsafe(8)
         self.key = secrets.token_urlsafe(18)                       # 读公屏脚本上报用, 停播就作废
@@ -930,32 +945,40 @@ class Room:
 
     def _text(self, delta: str) -> None:
         if not self.txt:                                    # 新的一条回答
-            self.txt_acted = False
+            self.txt_acted, self.txt_llm_n, self.txt_llm_at = False, 0, 0
+            self.txt_turn += 1
         self.txt += delta
         if self.txt_acted:
             return
         if k := detect_action(self.txt, own=True):
             self.txt_acted = True                           # 她嘴上答应了就马上做, 不等这句说完
-            asyncio.get_running_loop().create_task(self.act(k, auto=True))
-        elif self.renderer == "vidu" and (re.search(r"[。！？!?]", self.txt[3:]) or len(self.txt) >= 14):
-            self.txt_acted = True                           # 动作表里没有的: 第一句说完就让小模型看她答应了什么动作 (Vidu 什么都能做)
-            asyncio.get_running_loop().create_task(self._free_act(self.txt))
+            asyncio.get_running_loop().create_task(self.act(k, auto=True, from_reply=True))
+        elif (self.renderer == "vidu" and self.txt_llm_n == 0
+              and (re.search(r"[。！？!?]", self.txt[3:]) or len(self.txt) >= 14)):
+            self.txt_llm_n, self.txt_llm_at = 1, len(self.txt)  # 首句先查一次; 若未命中, _done 时还会拿整段补查一次
+            asyncio.get_running_loop().create_task(self._free_act(self.txt, turn=self.txt_turn))
 
-    async def _free_act(self, said: str, ask: bool = False) -> None:
+    async def _free_act(self, said: str, ask: bool = False, turn: int = -1) -> None:
         t = time.time()
         desc = await llm_action(said, ask=ask)
-        if not desc or self.closed:
+        if self.closed:
             return
-        if time.time() - self.last_act[1] < 6:              # 你说的和她答应的是同一个: 6 秒内只发一次
+        if not desc:
+            log.info("动作提炼未命中(%s): %s", "你" if ask else "她", said.strip()[:60])
             return
-        self.last_act = ("free", time.time())
+        if not ask and turn == self.txt_turn:
+            self.txt_acted = True
         log.info("%s的动作: %s (提炼 %.2f 秒)", "你要" if ask else "她答应", desc, time.time() - t)
-        await self.act(text=desc, auto=True)
+        await self.act(text=desc, auto=True, from_reply=not ask)
 
     async def _done(self) -> None:
         self.resp_audio = False
         await self.send({"type": "flush", "text": self.txt})
         if self.txt:
+            if (self.renderer == "vidu" and not self.txt_acted and self.txt_llm_n < 2
+                    and len(self.txt) > self.txt_llm_at + 1):
+                self.txt_llm_n, self.txt_llm_at = 2, len(self.txt)
+                asyncio.get_running_loop().create_task(self._free_act(self.txt, turn=self.txt_turn))
             self.note("her", self.txt)
             self.last_said = self.txt
         self.txt = ""
@@ -1030,26 +1053,40 @@ class Room:
             self.mic_end = time.time()
             self._mic_dump()
         elif kind == "heard" and text.strip():
-            self.note("mic", "你说: " + text.strip())
-            if (k := detect_action(text) or misheard_action(text)):
+            said = text.strip()
+            log.info("麦克风转写: %s", said[:120])
+            self.note("mic", "你说: " + said)
+            if (k := detect_action(said) or misheard_action(said)):
                 await self.act(k, auto=True)
             elif self.renderer == "vidu":                    # 表里没有的 (跪下、翻跟头…): 按你的原话提炼, 不等她答应
-                asyncio.get_running_loop().create_task(self._free_act(text, ask=True))
+                asyncio.get_running_loop().create_task(self._free_act(said, ask=True))
 
-    async def act(self, key: str = "", text: str = "", auto: bool = False) -> bool:
+    async def act(self, key: str = "", text: str = "", auto: bool = False, from_reply: bool = False) -> bool:
         """换动作: 预设 (key) 或自己写的描述 (text)。
-        Vidu 云端: 发 type=9 一句中文, 平台做 (约 4 秒)。显卡机: 只有 H3 能做, 正在说话就用在下一段话上。"""
+        Vidu 云端: 发 type=9 一句中文, 平台做 (约 4 秒)。显卡机: 只有 H3 / 打补丁的 S3 能做。"""
         if self.closed:
             return False
-        if key and self.last_act[0] == key and time.time() - self.last_act[1] < 6:
-            return True                                     # 你说「比心」+ 她答「比个心给你」: 同一个动作 6 秒内只做一次
-        if key:
-            self.last_act = (key, time.time())
+        now = time.time()
+        for old_k in [k for k, ts in self.recent_acts.items() if now - ts >= 10]:
+            del self.recent_acts[old_k]
+        sig = _act_sig(key, text)
+        if auto:
+            if from_reply and now - self.last_ask_act_t < 6:
+                log.info("动作去重跳过(她答应, 6秒内已有指令动作): %s", key or text[:40])
+                return True
+            if sig in self.recent_acts and now - self.recent_acts[sig] < 6:
+                log.info("动作去重跳过(同动作): %s", sig)
+                return True
         if self.renderer == "vidu":
             a = ACT.get(key)
             phrase = (a["desc"] if a else text.strip())[:200]
             if not phrase or self.cloud is None or not await self.cloud.action(phrase):
+                log.warning("Vidu 动作未发: key=%s phrase=%s cloud=%s", key or "-", phrase[:40], self.cloud is not None)
                 return False
+            self.recent_acts[sig] = now
+            if not from_reply:
+                self.last_ask_act_t = now
+            log.info("发动作(%s): %s -> %s", "自动" if auto else "手动", key or "free", phrase[:60])
             self.note("motion", ("自动 · " if auto else "") + "动作: " + (f"{a['emoji']} {a['label']}" if a else phrase[:30]))
             return True
         if self.renderer != "gpu" or not self.motion_ok:
@@ -1065,8 +1102,12 @@ class Room:
         w = self.worker
         if w is not None and w.engine == "s3" and key not in ACT:
             return False                                # 显卡 S3 只能做开播时编码好的那几个 (动作表), 自己写的做不了
+        self.recent_acts[sig] = now
+        if not from_reply:
+            self.last_ask_act_t = now
         # 自动的 (打招呼) 只挂到她接下来那句话上; 手点的 / 礼物 / 说到的, 没在说话就马上单独做一段
         await self.send({"type": "motion", "key": key, "text": phrase, "seconds": 3, "next": auto and key == "wave"})
+        log.info("发动作(%s): %s -> %s", "自动" if auto else "手动", key or "free", phrase[:60])
         a = ACT.get(key)
         self.note("motion", ("自动 · " if auto else "") + "动作: " + (f"{a['emoji']} {a['label']}" if a else label))
         return True
@@ -1138,7 +1179,7 @@ class Room:
 
     async def _loop(self) -> None:
         try:
-            await self.act("wave", auto=True)                   # 打招呼那句挥挥手 (只有 H3 才会生效)
+            await self.act("wave", auto=True, from_reply=True)  # 打招呼那句挥挥手 (只有 H3 才会生效)
             await self.speak(GREETING.format(sing=GREETING_SING if self.can_sing else ""))
             while not self.closed:
                 try:
