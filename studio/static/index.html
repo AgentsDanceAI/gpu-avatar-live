@@ -9,9 +9,19 @@
   body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
          height: 100vh; display: flex; flex-direction: column; overflow: hidden; }   /* 一屏放下 (12-18 他「一个页面啥都展示全」), 各栏自己滚 */
   header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; flex: 0 0 auto; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); }
+  #top { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  header button.act { min-width:98px; padding:7px 18px; }
+  header #start { background:var(--ok); color:#06261d; }
+  @media(max-width:640px) {
+    header { gap:4px; }
+    #top { order:3; flex-basis:100%; }
+    header h1 { flex:1; }
+  }
   header h1 { font-size: 16px; margin: 0 8px 0 0; }
-  main { --side: 420px; display: grid; grid-template-columns: var(--side) 10px minmax(0, 1fr) 10px var(--side); gap: 6px; padding: 10px 16px;
+  main { --side: 420px; display: grid; grid-template-columns: min(var(--side), calc(50% - 188px)) 10px minmax(0, 1fr) 10px min(var(--side), calc(50% - 188px)); gap: 6px; padding: 10px 16px;
          flex: 1; min-height: 0; align-items: stretch; }
+  main:has(#liveSide:not([hidden])) { --side:clamp(310px, calc(50vw - 365px), 420px); }
   .side, .ctlCol { min-height: 0; overflow-y: auto; }
   .ctlCol { display: flex; flex-direction: column; gap: 8px; }
   .ctlCol .log { flex: 1 1 auto; max-height: none; min-height: 120px; margin-top: 0; }
@@ -19,21 +29,72 @@
   .gutter::after { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: var(--line); border-radius: 1px; }
   .gutter:hover::after, .gutter.drag::after { background: var(--hot); }
   body.dragging { cursor: col-resize; user-select: none; }
-  @media (max-width: 1100px) { body { height: auto; overflow: auto; display: block; } main { grid-template-columns: 1fr; } .gutter { display: none; }
+  @media (max-width: 1100px) { body { height: auto; overflow: auto; display: block; } main { grid-template-columns: minmax(0,1fr); } body:has(#liveSide:not([hidden])) .stageCol { order:-1; } .gutter { display: none; }
                                .side, .ctlCol { overflow: visible; } }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+  .stageCol { container-type:inline-size; }
+  .previewRow { display:flex; justify-content:center; gap:10px; width:100%; min-height:0; flex:1; }
+  .previewRow .card { flex:0 0 96px; padding:9px 7px; min-width:0; overflow:auto; scrollbar-width:thin; }
+  .previewRow .row { font-size:13px; justify-content:space-between; }
+  #sceneStatus, #musicStatus { display:block; margin-top:5px; overflow-wrap:anywhere; }
+  #sceneSwitch { flex-shrink:0; }
+  #musicPick, #sceneList { display:grid; gap:5px; margin-top:8px; }
+  #musicBox button { font:inherit; font-size:12px; padding:7px 4px; color:var(--ink); background:#111116; border:1px solid #393942; border-radius:7px; cursor:pointer; }
+  #musicBox #musicOff { padding:3px 6px; }
+  #musicBox button:hover { border-color:var(--ok); }
+  #musicBox button[aria-pressed=true] { color:var(--ok); background:#12322d; border-color:var(--ok); }
+  #musicBox label { margin-top:14px; display:flex; justify-content:space-between; }
+  #musicStatus { color:var(--dim); font-size:11px; }
+  #volume { padding:0; margin:3px 0; accent-color:var(--ok); }
+  #level { font-variant-numeric:tabular-nums; }
+  @media (max-width:1100px) {
+    .previewRow { flex:none; height:min(70vh, 750px); }
+  }
+  @container (max-width:519px) {
+    .previewRow { display:grid; height:auto; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto auto; gap:6px; }
+    .previewRow .card { padding:7px; }
+    .previewRow .stage { grid-row:1; justify-self:center; }
+    .previewRow #scenes, .previewRow #musicBox { display:flex; align-items:center; gap:8px; }
+    .previewRow .row { flex:none; flex-direction:column; gap:3px; }
+    #sceneList, #musicPick { grid-auto-flow:column; grid-auto-columns:68px; overflow-x:auto; margin:0; padding-bottom:3px; scrollbar-width:thin; }
+    #sceneStatus, #musicStatus { position:absolute; width:1px; height:1px; overflow:hidden; }
+    #musicBox label { margin:0; flex-direction:column; }
+    #volume { width:65px; flex-shrink:0; }
+  }
+  @media (max-width:1100px) {
+    @container (max-width:519px) { .previewRow { grid-template-rows:min(54vh, 140cqw) auto auto; } }
+  }
+  #sceneStatus { color: var(--dim); font-size: 12px; }
+  #sceneSwitch { position: relative; width: 40px; height: 23px; background: #52525e; border-radius: 20px; border: none; cursor: pointer; }
+  #sceneSwitch::after { content: ""; position: absolute; width: 17px; height: 17px; border-radius: 50%; top: 3px; left: 3px; background: white; }
+  #sceneSwitch[aria-checked=true] { background: var(--ok); }
+  #sceneSwitch[aria-checked=true]::after { left: 20px; }
+  #sceneList button { cursor:pointer; color:var(--ink); border:1px solid #393942; border-radius:8px; background:#111116; padding:0 0 4px; font:inherit; font-size:12px; overflow:hidden; }
+  #sceneList button[aria-pressed=true] { color:var(--ok); border-color:var(--ok); background:#12322d; }
+  #sceneList img { display:block; width:100%; height:clamp(21px,calc((100vh - 570px) / 11),46px); object-fit:cover; margin-bottom:3px; }
+  #sceneList button:hover { border-color:var(--ok); }
+  #sceneList button:first-child img { object-position: 50% 37%; }
   label { display: block; color: var(--dim); font-size: 12px; margin: 8px 0 3px; }
   input, select, textarea { width: 100%; background: #0d0d11; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
   textarea { min-height: 70px; resize: vertical; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row > * { flex: 1; }
   .row > .fit { flex: 0 0 auto; width: auto; }
+  .row > input, .row > select { min-width: 0; }
+  #songStatus { color: var(--ok); overflow-wrap: anywhere; }
+  #songStatus.warn { color: #ffb86b; }
+  #songBox { margin:13px 0; }
+  #songStatus { font-size:12px; }
+  #songPick { padding-inline:6px; min-height:40px; text-overflow:ellipsis; }
+  #songRequest, #songSkip { padding-inline: 12px; min-height: 40px; }
   .row.wrap { flex-wrap: wrap; }
   button.act { background: var(--hot); color: #fff; border: 0; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; }
   button.ghost { background: none; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; }
   button:disabled { opacity: .45; cursor: default; }
   .stageCol { display: flex; flex-direction: column; align-items: center; min-width: 0; min-height: 0; }
   .stageCol .stat, .stageCol .tools { width: 100%; justify-content: center; text-align: center; }
+  .stageCol .tools { flex-wrap: wrap; }
+  .stageCol .tools button { max-width: 100%; }
   .ctlCol { min-width: 0; }
   button.mic { width: 100%; padding: 10px; font-size: 15px; }
   .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
@@ -48,8 +109,9 @@
   #micDev { flex: 1; min-width: 0; }
   #micTip.warn { color: #ffb86b; }
   .stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; align-items: center;
-           height: min(calc(100vh - 130px), 1100px); aspect-ratio: 2 / 3; max-width: 100%; }
+           height:100%; aspect-ratio:2 / 3; max-width:100%; min-width:0; min-height:0; }
   .stage video, .stage img { width: 100%; height: 100%; background: #000; object-fit: contain; }
+  #lastFrame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; pointer-events: none; }
   .stage .empty { color: var(--dim); }
   .stat { color: var(--dim); font-size: 12px; margin-top: 8px; min-height: 18px; }
   .stat b { color: var(--ok); font-weight: 600; }
@@ -60,13 +122,18 @@
   .log .motion { color: #9be7a1; }
   .log .mic { color: #8fd3ff; }
   .thumb { width: 64px; height: 96px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
-  .presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; max-height: 296px; overflow: auto; padding: 2px; }
+  #roles { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 12px; }
+  #roles button { padding: 6px 10px; font: inherit; font-size: 13px; border-radius: 7px; color: var(--ink); background: #111116; border: 1px solid #393942; cursor: pointer; }
+  #roles button[aria-pressed=true] { border-color: var(--ok); color: var(--ok); background: #12322d; }
+  .presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; max-width: 480px; }
+  .presets:has(> button:nth-child(3):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 360px; }
   .presets button { background: none; border: 2px solid transparent; border-radius: 8px; padding: 0 0 2px; color: var(--dim); font-family: inherit; font-size: 11px; line-height: 1.3; cursor: pointer; }
-  .presets button.on { border-color: var(--hot); color: var(--ink); }
+  .presets button.on { border-color: var(--ok); color: var(--ok); background: #12322d; }
   .presets img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; display: block; margin-bottom: 2px; background: #0d0d11; }
   [hidden] { display: none !important; }
   body.clean header, body.clean .side, body.clean .stat, body.clean .log, body.clean .tools, body.clean .ctlCol, body.clean .gutter { display: none; }
-  body.clean .stageCol { display: block; }
+  body.clean .stageCol, body.clean .previewRow { display:block; }
+  body.clean #scenes, body.clean #musicBox { display:none; }
   body.clean main { display: block; padding: 0; }
   body.clean .stage { border-radius: 0; height: 100vh; width: 100vw; aspect-ratio: auto; }
 </style>
@@ -74,31 +141,46 @@
 <header>
   <h1>数字人开播台</h1>
   <span id="top" class="stat" style="margin:0"></span>
+  <button class="act" id="start" disabled>开播</button>
+  <button class="act" id="stop" hidden>停播</button>
 </header>
 
 <main>
   <div class="side">
     <div class="card" id="setup">
-      <label>谁出画面</label>
-      <select id="renderer"><option value="gpu">自建显卡 (worker.py)</option><option value="vidu">Vidu 云端 (按秒计费)</option></select>
+      <label for="renderer">出画方式</label>
+      <select id="renderer"><option value="gpu">自建显卡</option><option value="vidu">Vidu 云端 (按秒计费)</option></select>
+      <div id="engineBox" hidden>
+        <label for="engine">数字人模型</label>
+        <select id="engine"></select>
+        <small>停播后可切换模型，保留当前角色和形象。</small>
+      </div>
       <div id="presetBox" hidden>
-        <label>选个形象 (点一下就填好图、名字、人设、嗓子, 下面还能改)</label>
-        <div class="presets" id="presets"></div>
+        <label>选择角色</label>
+        <div id="roles" role="group" aria-label="选择角色"></div>
+        <div class="presets" id="presets" role="group" aria-label="选择形象"></div>
       </div>
       <label>或者自己传形象图 (竖图, 最好 2:3; JPG / PNG)</label>
       <div class="row"><input id="image" type="file" accept="image/png,image/jpeg"><img id="thumb" class="thumb fit" alt="" hidden></div>
       <label>名字</label><input id="name" value="小雨">
-      <label>人设补充 (她是谁、什么性格、有什么规矩, 都写这里; 不另外加规矩)</label><textarea id="who">你是一个爱聊天、爱唱歌的女生，说话温柔带点俏皮。</textarea>
+      <label>人设补充（身份、性格、说话风格）</label><textarea id="who">你是一个爱聊天、爱唱歌的女生，说话温柔带点俏皮。</textarea>
       <label>外观描述 (可空; 二次元 / 卡通形象要写明画风, 不写引擎按写实直播理解)</label><textarea id="prompt" placeholder="例: 2D cel-shaded anime livestream with clean bold outlines, matching the first frame exactly ..."></textarea>
       <label>嗓子</label><select id="voice"></select>
       <label>推流地址 (服务器地址 + 串流密钥拼成一条; 不填 = 只在这里看)</label><input id="rtmp" placeholder="rtmp://…" autocomplete="off" spellcheck="false">
       <label>最长开多久 (分钟)</label><input id="minutes" type="number" min="1" max="240" value="30">
-      <div class="row" style="margin-top:12px"><button class="act" id="start">开播</button><button class="ghost" id="stop" disabled>停播</button></div>
     </div>
     <div class="card" id="liveSide" hidden>
-      <div class="row"><b id="onName" class="fit"></b><span id="onLeft" class="stat fit" style="margin:0"></span><span></span><button class="ghost fit" id="stop2">停播</button></div>
+      <div class="row"><b id="onName" class="fit"></b><span id="onLeft" class="stat fit" style="margin:0"></span></div>
       <label>弹幕</label>
       <div class="row"><input id="cUser" placeholder="昵称" class="fit" style="width:96px"><input id="cText" placeholder="说点什么"><button class="ghost fit" id="cSend">发</button></div>
+      <div id="songBox" hidden>
+        <label for="songPick">歌单　<span id="songStatus" role="status"></span></label>
+        <div class="row">
+          <select id="songPick" aria-label="歌单"></select>
+          <button class="act fit" id="songRequest">点歌</button>
+          <button class="ghost fit" id="songSkip" disabled>切歌</button>
+        </div>
+      </div>
       <label>礼物</label>
       <div class="chips" id="giftChips"></div>
       <div class="row"><input id="gUser" placeholder="昵称" class="fit" style="width:96px"><input id="gName" value="小心心"><input id="gCount" type="number" min="1" value="1" class="fit" style="width:64px"><button class="ghost fit" id="gSend">送</button></div>
@@ -111,15 +193,52 @@
 
   <div class="gutter" data-g="l" title="拖动调宽窄 (左右一起变)"></div>
   <div class="stageCol">
+    <div class="previewRow">
+    <section class="card" id="scenes" hidden>
+      <div class="row"><b class="fit">背景</b>
+        <button id="sceneSwitch" class="fit" role="switch" aria-label="固定背景" aria-checked="false"></button>
+      </div>
+      <span id="sceneStatus" role="status"></span>
+      <div id="sceneList">
+        <button data-scene="room"><img loading="lazy" src="/scene/room.jpg" alt="">原背景</button>
+        <button data-scene="volcano"><img loading="lazy" src="/scene/volcano.jpg?v=2" alt="">火山爆发</button>
+        <button data-scene="wild"><img loading="lazy" src="/scene/wild.jpg?v=2" alt="">野外山林</button>
+        <button data-scene="sea"><img loading="lazy" src="/scene/sea.jpg" alt="">海边日落</button>
+        <button data-scene="falls"><img loading="lazy" src="/scene/falls.jpg" alt="">山间瀑布</button>
+        <button data-scene="city"><img loading="lazy" src="/scene/city.jpg" alt="">都市夜景</button>
+        <button data-scene="rain"><img loading="lazy" src="/scene/rain.jpg" alt="">雨天窗景</button>
+        <button data-scene="hearth"><img loading="lazy" src="/scene/hearth.jpg" alt="">暖冬壁炉</button>
+        <button data-scene="coral"><img loading="lazy" src="/scene/coral.jpg" alt="">珊瑚海底</button>
+        <button data-scene="stage"><img loading="lazy" src="/scene/stage.jpg" alt="">霓虹舞台</button>
+        <button data-scene="aurora"><img loading="lazy" src="/scene/aurora.jpg" alt="">极光星空</button>
+      </div>
+    </section>
       <div class="stage">
-        <video id="video" autoplay playsinline muted hidden></video>
+        <img id="portrait" alt="选中的角色形象" hidden>
+        <video id="video" playsinline muted hidden></video>
         <video id="rtc" autoplay playsinline muted hidden></video>
         <img id="img" alt="" hidden>
-        <span class="empty" id="empty">还没开播</span>
+        <canvas id="lastFrame" hidden aria-hidden="true"></canvas>
+        <span class="empty" id="empty">请选择角色或上传形象图</span>
       </div>
+    <section class="card" id="musicBox" hidden>
+      <div class="row"><b class="fit">音乐</b><button id="musicOff" class="fit" aria-label="关闭背景音乐" data-track="off">关闭</button></div>
+      <div id="musicPick" role="group" aria-label="背景音乐">
+        <button data-track="cafe">午后咖啡</button>
+        <button data-track="piano">月光钢琴</button>
+        <button data-track="silk">江南小调</button>
+        <button data-track="lofi">深夜电台</button>
+        <button data-track="pop">夏日晴空</button>
+        <button data-track="dance">霓虹派对</button>
+      </div>
+      <label for="volume">音量 <output id="level" for="volume">25%</output></label>
+      <input type="range" id="volume" aria-label="背景音乐音量" min="0" max="100" value="25">
+      <span id="musicStatus" role="status"></span>
+    </section>
+    </div>
       <div class="stat" id="stat"></div>
       <div class="stat" id="rtcStat" hidden></div>
-      <div class="row tools" style="margin-top:8px"><button class="ghost fit" id="sound">开声音</button><button class="ghost fit" id="clean">只留画面 (Esc 退出, 给直播伴侣抓窗口用)</button></div>
+      <div class="row tools" style="margin-top:8px"><button class="ghost fit" id="sound">开声音</button><button class="ghost fit" id="clean">只留画面（Esc 退出）</button></div>
   </div>
   <div class="gutter" data-g="r" title="拖动调宽窄 (左右一起变)"></div>
   <div class="ctlCol">
@@ -127,6 +246,7 @@
         <button class="ghost mic" id="mic">🎙 开麦跟她说话</button>
         <div id="micBox" hidden><div class="lvl" title="麦克风音量: 说话时会跳"><i id="micLvl"></i></div><select id="micDev" title="换麦克风"></select></div>
         <label id="micTip">说完停一下她就回; 她说话时你一开口她就停 (戴耳机)</label>
+        <label id="voiceSongTip" hidden>开麦说「唱一首后来吧」可点歌，说「切歌」或「停止」只停当前歌曲，直播继续。</label>
         <div id="motionBox" hidden>
           <label>动作 (点一下就做, 约 3~4 秒出来; 说到、弹幕提到、送对应礼物也会做)</label>
           <div class="chips" id="motions"></div>
@@ -153,12 +273,79 @@
   /* ── 状态 ── */
   // 12-18 他「默认开声音和开麦啊」: 开播后自动出声、自动开麦 (这一场手动关了麦就不再自动开); 浏览器不让自动出声 / 收音时, 点一下页面就好
   let first = true, soundOn = true, wasOn = false, blockedSound = false;
+  let starting = false, stopping = false, stateRequest = 0, appliedState = 0;
+  let selectedScene = "off", lastScene = "room", sceneBusy = false, sceneVersion = 0;
+  const sceneNames = Object.fromEntries(Array.from(document.querySelectorAll("[data-scene]"), b => [b.dataset.scene, b.textContent.trim()]));
+  for (const img of document.querySelectorAll("#sceneList img")) img.onerror = () => { img.hidden = true; };
+  function drawScene(value, status = "") {
+    selectedScene = value;
+    if (value !== "off") lastScene = value;
+    $("#sceneSwitch").setAttribute("aria-checked", String(value !== "off"));
+    $("#sceneStatus").textContent = status || sceneNames[value] || "已关闭";
+    for (const b of document.querySelectorAll("#scenes button")) {
+      b.disabled = sceneBusy;
+      if (b.dataset.scene) b.setAttribute("aria-pressed", String(value === b.dataset.scene));
+    }
+  }
+  async function chooseScene(name) {
+    if (sceneBusy || selectedScene === name) return;
+    ++sceneVersion;
+    if (!wasOn) return;
+    sceneBusy = true;
+    drawScene(selectedScene, "正在切换…");
+    let error = "";
+    try {
+      selectedScene = (await api("/api/scene", {name})).scene;
+    } catch (e) { error = e.message; }
+    finally { sceneBusy = false; ++sceneVersion; drawScene(selectedScene, error); }
+  }
+  $("#sceneSwitch").onclick = () => chooseScene(selectedScene === "off" ? lastScene : "off");
+  for (const b of document.querySelectorAll("[data-scene]")) b.onclick = () => chooseScene(b.dataset.scene);
+  const tracks = [...document.querySelectorAll("[data-track]")];
+  let track = "off";
+  const volume = $("#volume"), musicStatus = $("#musicStatus");
+  let musicRevision = 0, musicBusy = false, editingVolume = false, musicError = "";
+  function showLevel() { $("#level").textContent = volume.value + "%"; }
+  function showMusic(room) {
+    for (const b of tracks) b.setAttribute("aria-pressed", String(b.dataset.track === track));
+    musicStatus.textContent = musicError || (musicBusy ? "切换中…" :
+      room.singing && track !== "off" ? "唱歌中，音乐已静音" : "说话时降音量，唱歌时静音");
+  }
+  async function setMusic() {
+    editingVolume = false;
+    musicError = "";
+    ++musicRevision;
+    if (!wasOn || musicBusy) return;
+    musicBusy = true;
+    showMusic({});
+    try {
+      let sent;
+      do {
+        sent = musicRevision;
+        await api("/api/music", {name:track, volume:Number(volume.value)});
+      } while (sent !== musicRevision && wasOn);
+    } catch (e) { musicError = e.message; }
+    finally { musicBusy = false; ++musicRevision; refresh(); }
+  }
+  volume.oninput = () => { editingVolume = true; showLevel(); };
+  volume.onblur = () => { editingVolume = false; };
+  volume.onchange = setMusic;
+  for (const b of tracks) b.onclick = () => {
+    if (!wasOn || track === b.dataset.track) return;
+    track = b.dataset.track;
+    setMusic();
+    showMusic({});
+  };
   async function refresh() {
+    const request = ++stateRequest;
+    const version = sceneVersion;
+    const revision = musicRevision;
     let s;
     try { s = await api("/api/state"); } catch (e) { say("读不到状态: " + e.message); return; }
+    if (request < appliedState) return;
+    appliedState = request;
     if (first) {
       first = false; setVoices(s.voices); setPresets(s.presets || [], s.default_preset);
-      if ((s.songs || []).length) $("#cText").placeholder = "说点什么 (发「点歌 歌名」点歌)";
       const acts = s.actions || [];
       $("#motions").innerHTML = acts.map((a) => `<button data-k="${esc(a.key)}" title="${esc(a.gift ? "送「" + a.gift + "」也会做" : "")}">${esc(a.emoji)} ${esc(a.label)}${a.gift ? `<small>🎁${esc(a.gift)}</small>` : ""}</button>`).join("");
       $("#motions").onclick = (e) => { const k = e.target.closest("button")?.dataset.k; if (k) act({ key: k }); };
@@ -166,10 +353,36 @@
       $("#giftChips").onclick = (e) => { const g = e.target.closest("button")?.dataset.g; if (g) ev({ kind: "gift", user: $("#gUser").value || "一位朋友", gift: g, count: 1 }); };
     }
     const r = s.room, w = s.worker, sel = $("#renderer");
+    updateSongs(s.songs || [], r);
     sel.options[0].disabled = !w.enabled; sel.options[1].disabled = !s.vidu;
     if (sel.selectedOptions[0]?.disabled) sel.value = s.vidu && !w.online ? "vidu" : "gpu";
+    const model = $("#engine"), engines = w.engines || [], labels = s.engine_names || {};
+    if (model.dataset.engines !== engines.join(",")) {
+      const preferred = model.value || w.engine;
+      model.replaceChildren(...engines.map(k => new Option(labels[k] || k, k)));
+      if (engines.includes(preferred)) model.value = preferred;
+      model.dataset.engines = engines.join(",");
+    }
+    if (r.on && engines.includes(r.engine)) model.value = r.engine;
+    $("#engineBox").hidden = sel.value !== "gpu" || !engines.length;
+    model.disabled = starting || r.on || engines.length < 2;
+    sel.disabled = starting;
+    $("#scenes").hidden = !r.on || !r.scenes;
+    $("#musicBox").hidden = !r.on || !r.music_ok;
+    if (r.on && r.music_ok && !musicBusy && !editingVolume && revision === musicRevision) {
+      track = r.music || "off";
+      volume.value = r.volume;
+      showLevel();
+    }
+    showMusic(r);
+    if (!sceneBusy && version === sceneVersion) drawScene(r.on ? r.scene || "off" : selectedScene);
     const can = sel.value === "vidu" ? s.vidu : w.online;
-    $("#start").disabled = !!r.on || !can; $("#stop").disabled = !r.on; $("#live").hidden = !r.on; $("#motionBox").hidden = !r.motion;
+    $("#start").hidden = !!r.on;
+    $("#stop").hidden = !r.on;
+    $("#start").disabled = starting || stopping || !can;
+    $("#stop").disabled = stopping;
+    if (wasOn !== !!r.on) $(".side").scrollTop = 0;
+    $("#live").hidden = !r.on; $("#motionBox").hidden = !r.motion;
     $("#setup").hidden = !!r.on; $("#liveSide").hidden = !r.on;          // 开播后左栏换成弹幕 / 礼物 / 照着说
     if (r.on) { $("#onName").textContent = `在播 · ${r.name || ""}`; $("#onLeft").textContent = `剩 ${mmss(r.left_s || 0)}`; }
     if (!r.on && mic.on) micStop();
@@ -181,13 +394,16 @@
     wasOn = !!r.on;
     $("#ingest").value = s.ingest_key ? `${location.origin}/api/ingest?key=${s.ingest_key}` : "";
     const g = r.gpu || {};
-    $("#top").textContent = [!w.enabled ? "" : w.online ? `显卡机: ${w.name}` : "显卡机没连上 (worker.py 没在跑?)",
+    const activeModel = r.on && r.renderer === "gpu" ? labels[r.engine] : "";
+    $("#top").textContent = [!w.enabled ? "" : w.online ? [w.name, activeModel].filter(Boolean).join(" · ") : "显卡机没连上 (worker.py 没在跑?)",
       s.vidu ? "Vidu 云端可用" : "",
       r.on ? `在播 ${r.name} 剩 ${mmss(r.left_s)}${r.pushing ? " · 直推中" : ""}${r.singing ? " · 在唱《" + r.singing + "》" : ""}${g.holds ? " · 停顿 " + g.holds + " 帧" : ""}` : (r.why ? "已停: " + r.why : "")].filter(Boolean).join("　");
     $("#log").innerHTML = (r.log || []).slice().reverse().map((l) => `<div class="${l.kind}">${new Date(l.t * 1000).toTimeString().slice(0, 8)} ${esc(l.text)}</div>`).join("");
     // Vidu 配了转流 (r.relay): 跟显卡一样走 /ws/stream 播分片 MP4, 不进 RTC 房间 (12-18 他 Mac 的 Clash 全局模式拉不下 RTC 画面)
-    if (r.on && r.renderer === "vidu" && !r.relay) { showLive(false); rtcShow(r.viewer || {}); }
-    else { rtcLeave(); showLive(!!r.on && !!r.left_s); }
+    const useRtc = r.on && r.renderer === "vidu" && !r.relay;
+    showLive(!useRtc && !!r.on && !!r.left_s, useRtc);
+    if (useRtc) rtcShow(r.viewer || {});
+    else rtcLeave();
   }
 
   /* ── Vidu 云端: 网页进平台托管的 RTC 房间 (阿里云 ARTC) 看她, 只收不发 ── */
@@ -245,21 +461,81 @@
   const MIME = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
   const canLive = () => !noLive && !!(window.MediaSource && MediaSource.isTypeSupported(MIME));
   let noLive = false, imgTimer = null;
-  const live = { on: false, ws: null, sb: null, q: [], gotAt: 0 };
+  const live = { on: false, ws: null, ms: null, sb: null, q: [], watch: null, retry: null, trimmed: 0 };
+  // 仅在重建播放器期间保留画面，新视频的第一帧真正显示后再移除。
+  function holdFrame() {
+    const v = $("#video"), c = $("#lastFrame");
+    if (!c.hidden || !v.videoWidth || v.readyState < 2) return;
+    try {
+      c.width = v.videoWidth; c.height = v.videoHeight;
+      c.getContext("2d").drawImage(v, 0, 0);
+      c.hidden = false;
+    } catch (_) { c.hidden = true; }
+  }
+  function reportPreview(reason) {
+    console.warn("预览重连", reason);
+    api("/api/event", {type: "clientlog", text: "预览重连 " + reason}).catch(() => {});
+  }
+  function reconnect(reason) {
+    if (!live.on) return;
+    reportPreview(reason);
+    holdFrame();
+    liveStop(true);
+    live.retry = setTimeout(() => { live.retry = null; liveStart(); }, 300);
+  }
   function liveStart() {
-    if (live.on) return;
-    live.on = true; live.gotAt = 0; live.q = []; live.sb = null;
+    if (live.on || live.retry) return;
+    live.on = true;
     const v = $("#video"), ms = new MediaSource();
+    live.ms = ms;
+    live.trimmed = 0;
+    live.started = false;
+    v.playbackRate = 1;
+    let lastData = performance.now(), progress = lastData, lastTime = -1, playing = false;
+    const reveal = () => { if (live.ms === ms) $("#lastFrame").hidden = true; };
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(reveal);
+    else v.addEventListener("playing", reveal, {once: true});
+    live.watch = setInterval(() => {
+      if (live.ms !== ms) return;
+      const now = performance.now();
+      // Safari 缓冲较短时可能只有 HAVE_CURRENT_DATA，播放时钟仍在走。
+      if (!v.paused && !v.seeking && v.readyState >= 2 && v.currentTime > lastTime + 0.01) {
+        playing = true;
+        progress = now;
+        lastTime = v.currentTime;
+      }
+      if (v.error) reconnect("解码出错");
+      else if (now - lastData > (playing ? 4000 : 10000)) reconnect("未收到新分片");
+      else if (now - progress > (playing ? 4000 : 10000)) reconnect("画面停止更新");
+    }, 500);
     v.src = URL.createObjectURL(ms);
     ms.addEventListener("sourceopen", () => {
-      try { live.sb = ms.addSourceBuffer(MIME); } catch (_e) { return; }
+      if (live.ms !== ms) return;
+      try { live.sb = ms.addSourceBuffer(MIME); } catch (_e) { noLive = true; liveStop(); showLive(true); return; }
       live.sb.mode = "segments";
-      live.sb.addEventListener("updateend", pump);
+      live.sb.addEventListener("updateend", () => { if (live.ms === ms) pump(); });
+      live.sb.addEventListener("error", () => { if (live.ms === ms) reconnect("分片解码失败"); });
+      connectStream();
+    }, { once: true });
+    function connectStream() {
+      if (live.ms !== ms) return;
+      // 短断线只换连接，保留解码器、当前帧和已缓冲的音视频。
       const ws = live.ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/stream");
       ws.binaryType = "arraybuffer";
-      ws.onmessage = (e) => { if (!live.gotAt) live.gotAt = Date.now(); live.q.push(e.data); pump(); };
-      ws.onclose = () => { if (live.on && live.ws === ws) { liveStop(); setTimeout(() => refresh(), 1500); } };
-    }, { once: true });
+      ws.onmessage = (e) => {
+        if (live.ws !== ws) return;
+        lastData = performance.now();
+        if (live.q.length >= 24) return reconnect("预览积压");
+        live.q.push(e.data);
+        pump();
+      };
+      ws.onclose = e => {
+        if (live.ws !== ws) return;
+        live.ws = null;
+        reportPreview("连接断开 " + e?.code);
+        live.retry = setTimeout(() => { live.retry = null; connectStream(); }, 250);
+      };
+    }
   }
   function pump() {
     const sb = live.sb, v = $("#video");
@@ -267,16 +543,39 @@
     const b = v.buffered;
     if (b.length) {
       const end = b.end(b.length - 1);
-      if (v.currentTime < b.start(0) || end - v.currentTime > 1.0) v.currentTime = Math.max(b.start(b.length - 1), end - 0.3);   // 落后超过 1 秒就追到最新
-      if (v.paused) v.play().catch(() => {                   // 浏览器不让带声音自动播: 先静音播着, 点一下页面再出声
+      const start = b.start(b.length - 1);
+      // 先攒约 1 秒连续音视频，不能因等待缓冲而挡住下面的 appendBuffer。
+      const ahead = end - v.currentTime;
+      if (!live.started && end - start >= 0.92) live.started = true;
+      if (live.started && !v.seeking) {
+        if (v.currentTime < start || ahead > 3.5) {
+          v.currentTime = Math.max(start, end - 1.05);
+          v.playbackRate = 1;
+        } else {
+          // 公网轻微积压时逐步追帧，不整秒跳过人物动作。
+          const speed = ahead > 1.65 ? 1.04 : ahead < 1.18 ? 1 : v.playbackRate;
+          if (speed !== v.playbackRate) v.playbackRate = speed;
+        }
+      }
+      if (live.started && v.paused) v.play().catch(() => {                   // 浏览器不让带声音自动播: 先静音播着, 点一下页面再出声
+        if (live.sb !== sb) return;
         if (!v.muted) { v.muted = true; blockedSound = true; say("浏览器没让自动出声: 点一下页面任意地方就有声音"); v.play().catch(() => {}); }
       });
-      if (v.currentTime - b.start(0) > 30) { try { sb.remove(b.start(0), v.currentTime - 10); return; } catch (_e) {} }
+      // 音视频起点可能相差数毫秒。按播放时间限频并从 0 清理，避免残留小段
+      // 令每次 updateend 都再次 remove，导致新分片永远排不到。
+      if (!live.q.length && !v.seeking && v.currentTime - b.start(0) > 30 && v.currentTime - live.trimmed >= 15) {
+        live.trimmed = v.currentTime;
+        try { sb.remove(0, v.currentTime - 10); } catch (_) {}
+      }
     }
-    if (live.q.length) { try { sb.appendBuffer(live.q.shift()); } catch (_e) { live.q = []; } }
+    if (live.q.length) { try { sb.appendBuffer(live.q.shift()); } catch (_e) { reconnect("写入分片失败"); } }
   }
-  function liveStop() {
+  function liveStop(keepFrame = false) {
+    if (!keepFrame) $("#lastFrame").hidden = true;
     live.on = false;
+    clearInterval(live.watch); clearTimeout(live.retry);
+    live.watch = live.retry = live.ms = live.sb = null;
+    live.q = [];
     const ws = live.ws; live.ws = null;
     try { ws?.close(); } catch (_e) {}
     const v = $("#video"), src = v.src;
@@ -286,16 +585,35 @@
   async function pullImg() {
     try { const r = await fetch("/api/preview", { cache: "no-store" }); if (r.ok) { const el = $("#img"), old = el.src; el.src = URL.createObjectURL(await r.blob()); if (old.startsWith("blob:")) URL.revokeObjectURL(old); } } catch (_e) {}
   }
-  function showLive(on) {
-    if (on && live.on && live.gotAt && Date.now() - live.gotAt > 8000 && !$("#video").buffered.length) { noLive = true; liveStop(); }
+  function showLive(on, useRtc = false) {
     const asVideo = on && canLive(), asImg = on && !canLive();
-    $("#video").hidden = !asVideo; $("#img").hidden = !asImg; $("#empty").hidden = on;
-    if (asVideo) liveStart(); else if (live.on) liveStop();
+    $("#video").hidden = !asVideo; $("#img").hidden = !asImg;
+    showPortrait(!on && !useRtc);
+    if (asVideo) liveStart(); else if (live.on || live.retry) liveStop();
     if (asImg && !imgTimer) imgTimer = setInterval(pullImg, 250);
     if (!asImg && imgTimer) { clearInterval(imgTimer); imgTimer = null; }
   }
 
   /* ── 嗓子 / 预设形象 ── */
+  const portrait = $("#portrait"), thumb = $("#thumb");
+  let previewing = false;
+  function showPortrait(visible) {
+    previewing = visible;
+    const failed = portrait.hasAttribute("src") && portrait.complete && !portrait.naturalWidth;
+    portrait.hidden = !visible || !portrait.hasAttribute("src") || failed;
+    $("#empty").hidden = !visible || !portrait.hidden;
+    $("#empty").textContent = failed ? "形象图加载失败，请重新选择" : "请选择角色或上传形象图";
+  }
+  portrait.onload = portrait.onerror = () => showPortrait(previewing);
+  function setPortrait(src, name) {
+    const old = portrait.src;
+    portrait.alt = name;
+    if (src) portrait.src = thumb.src = src;
+    else { portrait.removeAttribute("src"); thumb.removeAttribute("src"); }
+    thumb.hidden = !src;
+    if (old.startsWith("blob:") && old !== src) URL.revokeObjectURL(old);
+    showPortrait(previewing);
+  }
   function setVoices(list) {
     $("#voice").innerHTML = (list || []).map((v) => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join("");
   }
@@ -306,25 +624,53 @@
   }
   let presetList = [], chosen = "";
   const presetSrc = (p) => `/api/preset/${encodeURIComponent(p.id)}?v=${p.v || 0}`;   // 换了图 v 就变, 不吃旧缓存
+  // 形象版本只显示在卡片上，不作为主播名送给语音模型。
+  const presetName = p => p.name.replace(/·(全身|半身|托腮|桌前直播)$/, "");
+  const framing = p => p.name.slice(presetName(p).length + 1) || "全身";
   function setPresets(list, def) {
     presetList = list; $("#presetBox").hidden = !list.length;
-    $("#presets").innerHTML = list.map((p) => `<button type="button" data-id="${esc(p.id)}" title="${esc(p.name)}"><img src="${presetSrc(p)}" alt="" loading="lazy">${esc(p.name)}</button>`).join("");
+    const groups = [...new Set(list.map(presetName))];
+    $("#roles").innerHTML = groups.map((name, i) =>
+      `<button type="button" data-group="${i}">${esc(name)}</button>`).join("");
+    $("#roles").onclick = e => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      const items = list.filter(p => presetName(p) === groups[b.dataset.group]);
+      const current = list.find(p => p.id === chosen);
+      pick((items.find(p => current && framing(p) === framing(current)) ||
+        items.find(p => current && framing(current) === "托腮" && framing(p) === "桌前直播") || items[0]).id);
+    };
     $("#presets").onclick = (e) => { const b = e.target.closest("button"); if (b) pick(b.dataset.id); };
     if (list.length) pick(list.some((p) => p.id === def) ? def : list[0].id);
   }
   function pick(id) {
     const p = presetList.find((x) => x.id === id);
     if (!p) return;
-    chosen = id; $("#image").value = "";
-    $("#name").value = p.name; $("#who").value = p.who; $("#prompt").value = p.prompt; pickVoice(p.voice);
-    $("#thumb").src = presetSrc(p); $("#thumb").hidden = false;
-    [...$("#presets").children].forEach((b) => b.classList.toggle("on", b.dataset.id === id));
+    const old = presetList.find(x => x.id === chosen);
+    if (!old || presetName(old) !== presetName(p)) {
+      $("#name").value = presetName(p); $("#who").value = p.who; pickVoice(p.voice);
+      for (const b of $("#roles").children) b.setAttribute("aria-pressed", String(b.textContent === presetName(p)));
+      $("#presets").innerHTML = presetList.filter(x => presetName(x) === presetName(p)).map(x =>
+        `<button type="button" data-id="${esc(x.id)}" title="${esc(x.name)}"><img src="${presetSrc(x)}" alt="">${esc(framing(x))}</button>`).join("");
+    }
+    chosen = id; $("#image").value = ""; $("#prompt").value = p.prompt;
+    setPortrait(presetSrc(p), p.name);
+    for (const b of $("#presets").children) {
+      b.classList.toggle("on", b.dataset.id === id);
+      b.setAttribute("aria-pressed", String(b.dataset.id === id));
+    }
   }
 
   /* ── 开播 / 停播 ── */
   $("#image").onchange = () => {
     const f = $("#image").files[0];
-    if (f) { chosen = ""; [...$("#presets").children].forEach((b) => b.classList.remove("on")); $("#thumb").src = URL.createObjectURL(f); $("#thumb").hidden = false; }
+    if (f) {
+      chosen = "";
+      for (const b of document.querySelectorAll("#presetBox button")) {
+        b.classList.remove("on"); b.setAttribute("aria-pressed", "false");
+      }
+      setPortrait(URL.createObjectURL(f), "上传的形象图");
+    } else if (!chosen) setPortrait("", "");
   };
   $("#start").onclick = async () => {
     const f = $("#image").files[0];
@@ -332,12 +678,75 @@
     const fd = new FormData();
     if (f) fd.append("image", f); else fd.append("preset", chosen);
     for (const k of ["renderer", "name", "who", "prompt", "voice", "rtmp", "minutes"]) fd.append(k, $("#" + k).value.trim());
+    if (fd.get("renderer") === "gpu" && $("#engine").value) fd.append("engine", $("#engine").value);
+    starting = true;
+    $("#engine").disabled = $("#renderer").disabled = true;
+    $("#start").textContent = "开播中…";
     $("#start").disabled = true; say($("#renderer").value === "vidu" ? "开播中… Vidu 建会话: 用过的形象几秒, 新形象第一次要 1 分钟左右 (连上之后才按秒计费)" : "开播中… 显卡机起引擎要十几秒");
     try { await api("/api/start", fd); $("#rtmp").value = ""; say("已开播", true); } catch (e) { say("开播失败: " + e.message); }
+    starting = false;
+    $("#start").textContent = "开播";
     refresh();
   };
-  $("#stop").onclick = $("#stop2").onclick = async () => { await api("/api/stop", {}).catch(() => {}); liveStop(); await rtcLeave(); refresh(); };
+  $("#stop").onclick = async () => {
+    stopping = true;
+    $("#stop").disabled = true;
+    $("#stop").textContent = "停播中…";
+    try { await api("/api/stop", {}); liveStop(); await rtcLeave(); say("已停播"); }
+    catch (e) { say("停播失败，请重试"); }
+    finally { stopping = false; $("#stop").textContent = "停播"; refresh(); }
+  };
   $("#renderer").onchange = () => refresh();
+
+  /* ── 点歌：复用弹幕指令，等待主播回应时避免重复点歌 ── */
+  const pickSong = $("#songPick"), requestSong = $("#songRequest"), skipSong = $("#songSkip");
+  let sendingSong = false, pendingSong = "", retryAt = 0, songError = null;
+  let songListKey = "";
+  function updateSongs(songs, room) {
+    $("#songBox").hidden = !room.on || !songs.length;
+    $("#voiceSongTip").hidden = !room.on || !songs.length;
+    if (songListKey !== JSON.stringify(songs)) {
+      songListKey = JSON.stringify(songs);
+      const selected = pickSong.value;
+      pickSong.replaceChildren(...songs.map(name => new Option(name, name)));
+      if (songs.includes(selected)) pickSong.value = selected;
+      else if (songs.includes("后来")) pickSong.value = "后来";
+    }
+    if (room.singing && songs.includes(room.singing)) pickSong.value = room.singing;
+    const singing = !!room.singing;
+    if (!room.on || !songs.length || singing) pendingSong = "";
+    if (!room.on || !songs.length || (songError && songError.skip !== singing)) songError = null;
+    if (pendingSong && Date.now() >= retryAt) {
+      pendingSong = "";
+      songError = {skip: false, message: "还未开唱，可重试"};
+    }
+    pickSong.disabled = requestSong.disabled = sendingSong || !!pendingSong || singing || !room.on || !pickSong.value;
+    skipSong.disabled = sendingSong || !room.on || !room.singing;
+    const status = $("#songStatus");
+    status.classList.toggle("warn", !!songError);
+    status.textContent = songError?.message || (room.singing ? "正在唱《" + room.singing + "》" :
+      pendingSong ? "已点《" + pendingSong + "》，等待开唱" : "");
+  }
+  async function sendSong(skip) {
+    if (sendingSong || (!skip && !pickSong.value)) return;
+    const title = pickSong.value;
+    sendingSong = pickSong.disabled = requestSong.disabled = skipSong.disabled = true;
+    songError = null;
+    try {
+      const result = await api("/api/event", { kind: "comment", user: $("#cUser").value.trim() || "观众",
+        text: skip ? "切歌" : "点歌 " + title });
+      if (!result.ok) throw new Error();
+      pendingSong = skip ? "" : title;
+      retryAt = Date.now() + 60000;
+    } catch {
+      songError = {skip, message: (skip ? "切歌" : "点歌") + "失败，请重试"};
+    } finally {
+      sendingSong = false;
+      await refresh();
+    }
+  }
+  requestSong.onclick = () => sendSong(false);
+  skipSong.onclick = () => sendSong(true);
 
   /* ── 弹幕 / 礼物 / 照着说 ── */
   const ev = (body, clear) => api("/api/event", body).then(() => { if (clear) clear.value = ""; refresh(); }).catch((e) => say("没发出去: " + e.message));

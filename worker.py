@@ -91,6 +91,7 @@ import time
 import urllib.parse
 import urllib.request
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -346,20 +347,41 @@ S3_ACTIONS = {
 S3_ACTION_KEYS = list(S3_ACTIONS)
 
 
-def engine_from_env() -> EngineSpec:
-    kind = (os.environ.get("LOCAVATAR_ENGINE") or "s3").strip().lower()
+def engine_from_env(kind: str = "") -> EngineSpec:
+    # Preserve the original single-engine configuration. An alternate engine
+    # must use its own paths, never the default engine's executable or weights.
+    default = (os.environ.get("LOCAVATAR_ENGINE") or "s3").strip().lower()
+    kind = kind or default
     if kind not in ("s3", "h3"):
         raise SystemExit(f"LOCAVATAR_ENGINE 只能是 s3 或 h3, 收到 {kind!r}")
+    def path(key):
+        return os.getenv(f"LOCAVATAR_{kind.upper()}_{key}") or (os.getenv("LOCAVATAR_" + key) if kind == default else None)
+
     if kind == "h3":
         vae = (os.environ.get("H3_VAE") or "fast8").strip().lower()
         if vae not in ("fast8", "sol24", "full"):
             raise SystemExit(f"H3_VAE 只能是 fast8 / sol24 / full, 收到 {vae!r}")
-        return EngineSpec("h3", os.environ.get("LOCAVATAR_BIN") or "locavatar/build-sm120a-h3/bin/h3_stream_daemon",
-                          os.environ.get("LOCAVATAR_MODELS") or "models/h3-realtime",
+        return EngineSpec("h3", path("BIN") or "locavatar/build-sm120a-h3/bin/h3_stream_daemon",
+                          path("MODELS") or "models/h3-realtime",
                           src=os.environ.get("LOCAVATAR_SRC") or "locavatar", vae=vae,
                           python=os.environ.get("LOCAVATAR_PYTHON") or sys.executable)
-    return EngineSpec("s3", os.environ.get("LOCAVATAR_BIN") or "locavatar/build-sm120/bin/vidu_generate",
-                      os.environ.get("LOCAVATAR_MODELS") or "models/avatar-mini-int4")
+    return EngineSpec("s3", path("BIN") or "locavatar/build-sm120/bin/vidu_generate",
+                      path("MODELS") or "models/avatar-mini-int4")
+
+
+def available_engines(default: EngineSpec) -> dict[str, EngineSpec]:
+    specs = {default.kind: default}
+    other = "s3" if default.kind == "h3" else "h3"
+    if not all(os.getenv(f"LOCAVATAR_{other.upper()}_{key}") for key in ("BIN", "MODELS")):
+        return specs
+    spec = engine_from_env(other)
+    if (os.access(spec.binary, os.X_OK) and pathlib.Path(spec.binary).is_file()
+            and pathlib.Path(spec.models).is_dir()
+            and (other != "h3" or (spec.h3_scripts / "h3_live_worker.py").is_file())):
+        specs[other] = spec
+    else:
+        log.warning("附加模型 %s 路径无效，仅启用默认模型", other)
+    return specs
 
 
 class Engine:
@@ -519,6 +541,55 @@ class Engine:
 
 
 # ── 时间线: 第几帧该放什么 ──────────────────────────────────────────────────────
+
+
+MUSIC = ("cafe", "piano", "silk", "lofi", "pop", "dance")
+
+
+class MusicBed:
+    """Mix only on output so music never drives the avatar's lips."""
+    def __init__(self, directory):
+        self.directory = directory
+        self.track, self.volume = "off", 25
+        self.samples = None
+        self.pos = self.gain = self.duck = 0
+        self.hold = self.drain = False
+
+    def select(self, track, volume):
+        if track not in ("off", *MUSIC) or type(volume) is not int or not 0 <= volume <= 100:
+            raise ValueError("invalid music settings")
+        if track != self.track:
+            samples = None
+            if track != "off":
+                with wave.open(str(self.directory / (track + ".wav")), "rb") as w:
+                    if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (24000, 1, 2):
+                        raise ValueError("expected 24 kHz mono")
+                    samples = np.frombuffer(w.readframes(24000 * 90), "<i2").astype(np.float32)
+                    if len(samples) < FRAME_SAMPLES:
+                        raise ValueError("empty music")
+                    # Interpolate once, outside the frame clock.
+                    samples = np.stack((samples, (samples + np.roll(samples, -1)) * .5), axis=1).ravel()
+            self.samples, self.track, self.pos, self.gain = samples, track, 0, 0.
+        self.volume = volume
+
+    def mix(self, pcm, busy):
+        if not busy:
+            self.drain = False
+        if self.samples is None or self.hold or self.drain or not self.volume:
+            self.gain = 0.
+            return pcm
+        voice = np.frombuffer(pcm, "<i2").reshape(-1, 2).astype(np.float32)
+        self.duck = 8 if np.mean(voice * voice) > 160**2 else max(0, self.duck - 1)
+        target = self.volume / 100 * (.18 if self.duck else 1)
+        gain = target if target < self.gain else self.gain + .09 * (target - self.gain)
+        n = len(voice)
+        x = self.samples[self.pos:self.pos+n]
+        if len(x) < n:
+            x = np.concatenate((x, self.samples[:n-len(x)]))
+        self.pos = (self.pos+n) % len(self.samples)
+        voice += (x * np.linspace(self.gain, gain, n, dtype=np.float32))[:, None]
+        self.gain = gain
+        return voice.clip(-32768, 32767).astype("<i2").tobytes()
 
 
 class Timeline:
@@ -834,6 +905,7 @@ def preview_jpeg(rgb: np.ndarray) -> bytes:
 class Session:
     def __init__(self, sid: str, link: "Link", engine: Engine, work: pathlib.Path):
         self.sid, self.link, self.engine, self.work = sid, link, engine, work
+        self.start_task: asyncio.Task | None = None
         self.pcm = bytearray()
         self.last_pcm = 0.0
         self.segs: asyncio.Queue = asyncio.Queue()
@@ -844,6 +916,10 @@ class Session:
         self.live_dropped = 0
         self.live_lock = threading.Lock()
         self.overlay = None
+        self.scene = "off"
+        self.music = None
+        self.scenes = None
+        self.scene_pool = None
         self.tasks: list[asyncio.Task] = []
         self.closed = False
         self.speaking = False
@@ -895,15 +971,36 @@ class Session:
         if os.environ.get("STEADY", "1") != "0" and clips and clips[0]:
             self.engine.steady = Steady(clips[0][0])        # 以第一帧 (最接近原图) 为准, 待机圈和之后每句话都拉回这个亮度
             clips = [await asyncio.to_thread(self.engine.steady.batch, c) for c in clips]
-        self.tl = Timeline(idle_loop(clips))
         W, H = self.engine.width, self.engine.height
+        directory = pathlib.Path(os.environ.get("AVATAR_SCENES_DIR") or pathlib.Path(__file__).with_name("models") / "scenes")
+        if (directory / "music").is_dir():
+            self.music = MusicBed(directory / "music")
+            try:
+                await asyncio.to_thread(self.music.select, msg.get("music", "off"), msg.get("volume", 25))
+            except Exception:
+                log.exception("背景音乐加载失败，保留原声")
+        if msg.get("scenes") and (directory / "matte.ts").is_file():
+            try:
+                from scenes import Scenes
+                self.scene_pool = ThreadPoolExecutor(1, thread_name_prefix="matte")
+                self.scenes = await asyncio.get_running_loop().run_in_executor(
+                    self.scene_pool, Scenes, directory, image, W, H, bool(msg.get("desk")), msg.get("scene_preset", ""))
+                if msg.get("scene") in self.scenes.plates:
+                    self.scene = msg["scene"]
+            except Exception:
+                log.exception("固定背景初始化失败，保留原画")
+        if self.closed:
+            return
+        self.tl = Timeline(idle_loop(clips))
         self.overlay = make_overlay(str(msg.get("overlay") if msg.get("overlay") is not None else self.engine.spec.overlay), W)
         push, prev = bitrate_for(W, H, PUSH_BPS, "PUSH_KBPS"), bitrate_for(W, H, PREVIEW_BPS, "PREVIEW_KBPS")
         self.outs = [RtmpOut(u, W, H, push) for u in (msg.get("rtmp") or [])[:5] if str(u).startswith("rtmp")]
         self.live = LiveMp4(W, H, self._live_chunk(asyncio.get_running_loop()), prev)
         self.tasks = [asyncio.create_task(self._clock()), asyncio.create_task(self._render()), asyncio.create_task(self._segmenter())]
-        await self.link.send_json({"type": "ready", "session": self.sid, "width": W, "height": H, "pushing": len(self.outs),
-                                   "motion": self.engine.motion})
+        await self.link.send_json({"type": "ready", "session": self.sid, "engine": self.engine.spec.kind,
+                                   "width": W, "height": H, "pushing": len(self.outs),
+                                   "music_ok": self.music is not None, "music": self.music.track if self.music else "off",
+                                   "motion": self.engine.motion, "scenes": self.scenes is not None, "scene": self.scene})
         log.info("开播 %s %dx%d 推流 %d 路 %.1f Mbps, 网页 %.1f Mbps", self.sid[-6:], W, H, len(self.outs), push / 1e6, prev / 1e6)
 
     def _live_chunk(self, loop):
@@ -1113,6 +1210,17 @@ class Session:
             elif delay < -0.5:                                # 落后太多 (机器卡了): 跳到现在, 不追
                 i = self.tl.now()
             rgb, pcm = self.tl.take(i)
+            if self.music is not None:
+                busy = self.speaking or bool(self.pcm) or not self.segs.empty() or i < self.tl.tail
+                pcm = self.music.mix(pcm, busy)
+            if self.scenes is not None and self.scene != "off":
+                try:
+                    rgb = await asyncio.get_running_loop().run_in_executor(
+                        self.scene_pool, self.scenes.render, rgb, self.scene, i)
+                except Exception:
+                    log.exception("固定背景合成失败，恢复原画")
+                    self.scene = "off"
+                    await self.link.send_json({"type": "scene", "session": self.sid, "name": "off", "error": True})
             frame = apply_overlay(rgb, self.overlay)
             for o in self.outs:
                 o.put(i, frame, pcm)
@@ -1144,13 +1252,23 @@ class Session:
         self.closed = True
         log.info("停播中 %s why=%s", self.sid[-6:], why)
         me = asyncio.current_task()
+        if self.start_task is not None and self.start_task is not me and not self.start_task.done():
+            self.start_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.start_task
         for t in self.tasks:
             if t is not me:
                 t.cancel()
+        if self.scene_pool is not None:
+            self.scene_pool.shutdown(wait=False, cancel_futures=True)
+            self.scenes = None
         await self.engine.close()
         for o in [*self.outs, *([self.live] if self.live else [])]:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(asyncio.to_thread(o.close), timeout=7)
+        if self.link.slot is not None and self.link.session is self:
+            self.link.session = None
+            self.link.slot.release()
         with contextlib.suppress(Exception):
             await self.link.send_json({"type": "ended", "session": self.sid, "why": why})
         log.info("停播 %s why=%s 开了 %d 秒", self.sid[-6:], why, int(time.time() - self.started))
@@ -1160,8 +1278,11 @@ class Session:
 
 
 class Link:
-    def __init__(self, url: str, secret: str, spec: EngineSpec, work: pathlib.Path):
+    def __init__(self, url: str, secret: str, spec: EngineSpec, work: pathlib.Path,
+                 slot: asyncio.Lock | None = None):
         self.url, self.secret, self.spec, self.work = url, secret, spec, work
+        self.specs = available_engines(spec)
+        self.slot = slot
         self.ws = None
         self.session: Session | None = None
         self.send_lock = asyncio.Lock()
@@ -1200,8 +1321,10 @@ class Link:
                                               max_size=24 << 20, ping_interval=20, ping_timeout=40, open_timeout=20) as ws:
                     self.ws = ws
                     backoff = 2
-                    await self.send_json({"type": "hello", "name": f"{gpu_name()} · {self.spec.label}", "engine": self.spec.kind, "v": 2})
-                    log.info("已连上服务器, 待命")
+                    name = gpu_name()
+                    await self.send_json({"type": "hello", "name": f"{name} · {self.spec.label}", "gpu": name,
+                                          "engine": self.spec.kind, "engines": list(self.specs), "v": 2})
+                    log.info("已连上服务器 %s, 待命", urllib.parse.urlsplit(self.url).hostname)
                     await self._serve(ws)
             except Exception as e:  # noqa: BLE001
                 log.warning("和服务器断了: %s", type(e).__name__)
@@ -1209,7 +1332,8 @@ class Link:
                 self.ws = None
                 if self.session is not None:          # 服务器断了就停播, 不在没人管的情况下一直推
                     await self.session.stop("server_lost")
-                    self.session = None
+                    if self.slot is None:  # 共享模式由 stop 收尾后释放，断线可能发生在收尾期间
+                        self.session = None
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 30)
 
@@ -1229,7 +1353,13 @@ class Link:
             if t in ("start", "stop"):
                 log.info("收到 %s %s", t, str(msg.get("session") or "")[-6:])
             if t == "start":
-                asyncio.create_task(self._switch(msg))
+                if str(msg.get("engine") or self.spec.kind) not in self.specs:
+                    await self.send_json({"type": "ended", "session": msg.get("session"), "why": "显卡未启用所选模型"})
+                    continue
+                if self.slot is None:
+                    asyncio.create_task(self._switch(msg))
+                else:
+                    await self._claim(msg)
             elif s is None or s.closed:
                 continue
             elif t == "flush":
@@ -1238,8 +1368,52 @@ class Link:
                 s.interrupt()
             elif t == "motion":
                 s.motion(msg)
+            elif t == "scene" and msg.get("session") == s.sid and s.scenes is not None:
+                name = msg.get("name")
+                if name == "off" or name in s.scenes.plates:
+                    s.scene = name
+                await self.send_json({"type": "scene", "session": s.sid, "name": s.scene, "request": msg.get("request")})
+            elif t == "music_hold" and msg.get("session") == s.sid and s.music is not None:
+                s.music.hold = bool(msg.get("on"))
+                s.music.drain = not s.music.hold
+            elif t == "music" and msg.get("session") == s.sid and s.music is not None:
+                try:
+                    s.music.select(msg.get("name"), msg.get("volume"))
+                except Exception:
+                    log.exception("音乐切换失败")
+                await self.send_json({"type": "music", "session": s.sid, "name": s.music.track,
+                                      "volume": s.music.volume, "request": msg.get("request")})
             elif t == "stop" and str(msg.get("session") or s.sid) == s.sid:
                 asyncio.create_task(s.stop(str(msg.get("why") or "server_stop")))
+
+    def _new_session(self, sid: str, msg: dict) -> Session:
+        spec = self.specs[str(msg.get("engine") or self.spec.kind)]
+        d = self.work / ("session-" + re.sub(r"[^A-Za-z0-9_-]", "", sid)[-24:])
+        for old_dir in self.work.glob("session*"):
+            if old_dir != d:
+                shutil.rmtree(old_dir, ignore_errors=True)
+        d.mkdir(parents=True, exist_ok=True)
+        return Session(sid, self, Engine(spec, d), d)
+
+    async def _claim(self, msg: dict) -> None:
+        """同一个事件循环中先到先占，不排队，避免开播台超时后又自动开播。"""
+        sid = str(msg.get("session") or "")
+        assert self.slot is not None
+        if self.slot.locked():
+            if self.session is not None and self.session.sid == sid:
+                return  # 同一连接重发，不能发 ended 停掉正在播的场次
+            await self.send_json({"type": "ended", "session": sid,
+                                  "why": "显卡已被占用，请在上一场停播完成后重试"})
+            return
+        await self.slot.acquire()  # 未上锁时立即返回；先占卡才能动共享工作目录
+        try:
+            self.session = self._new_session(sid, msg)
+            self.session.start_task = asyncio.create_task(self._start(self.session, msg))
+        except Exception as exc:
+            self.session = None
+            self.slot.release()
+            log.exception("准备开播失败")
+            await self.send_json({"type": "ended", "session": sid, "why": f"start_failed:{type(exc).__name__}"})
 
     async def _switch(self, msg: dict) -> None:
         """换一场: 先把上一场收掉 (最多等 20 秒), 再起新的。每场单独一个工作目录, 上一场的目录在这里清掉。"""
@@ -1249,12 +1423,7 @@ class Link:
                 await asyncio.wait_for(old.stop("replaced"), timeout=20)
         async with self.life_lock:
             sid = str(msg.get("session") or "")
-            d = self.work / ("session-" + re.sub(r"[^A-Za-z0-9_-]", "", sid)[-24:])
-            for old_dir in self.work.glob("session*"):
-                if old_dir != d:
-                    shutil.rmtree(old_dir, ignore_errors=True)
-            d.mkdir(parents=True, exist_ok=True)
-            self.session = Session(sid, self, Engine(self.spec, d), d)
+            self.session = self._new_session(sid, msg)
             await self._start(self.session, msg)
 
     async def _start(self, s: Session, msg: dict) -> None:
@@ -1273,6 +1442,16 @@ def gpu_name() -> str:
     return "gpu"
 
 
+async def serve(url: str, secret: str, spec: EngineSpec, work: pathlib.Path) -> None:
+    other = os.environ.get("AVATAR_SECONDARY_URL", "").strip()
+    if not other or other == url:
+        await Link(url, secret, spec, work).run_forever()
+        return
+    slot = asyncio.Lock()
+    await asyncio.gather(Link(url, secret, spec, work, slot).run_forever(),
+                         Link(other, secret, spec, work, slot).run_forever())
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     url = os.environ.get("AVATAR_SERVER_URL") or ""
@@ -1283,7 +1462,7 @@ def main() -> None:
     work = pathlib.Path(os.environ.get("GPU_WORK") or tempfile.gettempdir()) / "gpu-avatar"
     work.mkdir(parents=True, exist_ok=True)
     log.info("引擎 %s: %s (模型 %s)", spec.label, spec.binary, spec.models)
-    asyncio.run(Link(url, secret, spec, work).run_forever())
+    asyncio.run(serve(url, secret, spec, work))
 
 
 if __name__ == "__main__":

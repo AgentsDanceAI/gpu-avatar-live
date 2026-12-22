@@ -30,7 +30,7 @@
                       VIDU_MIN_CREDITS (默认 45 = Vidu 平台自己的下限, 低于它根本开不了) 的号先用 (快过期的积分先花掉), 这一场最长播到这个号的积分用完为止 (1 积分/秒)
   VIDU_API_URL        可选, 默认 https://api.vidu.cn (国内站)
   VIDU_MODEL / VIDU_RESOLUTION   可选, 默认 vidu-s3 / 720p
-  SONGS_DIR           可选: 放几首歌 (任意格式), 文件名 = 歌名, 观众发「点歌 歌名」就唱
+  SONGS_DIR           默认 PRESETS_DIR/songs，文件名 = 歌名，观众发「点歌 歌名」就唱
   PRESETS_DIR         可选: 预设形象 (presets.json + 形象图), 网页上点一下就填好图 / 名字 / 人设 / 嗓子; 格式见「预设形象」一节
   STUDIO_MAX_SECONDS  可选: 每场最长多少秒 (盖过网页上填的分钟数; 试 Vidu 时设小一点, 比如 30, 从建会话那一刻算)
   STUDIO_SIZE / STUDIO_UPSCALE  可选: 自建显卡的底图尺寸和放大倍数, 默认 384x576 / 2 (输出 768×1152)
@@ -62,9 +62,12 @@ import time
 import wave
 
 from aiohttp import WSMsgType, web
+from websockets.exceptions import ConnectionClosed
 
 log = logging.getLogger("studio")
 HERE = pathlib.Path(__file__).resolve().parent
+SCENES = ("off", "room", "volcano", "wild", "sea", "falls", "city", "rain", "hearth", "coral", "stage", "aurora")
+MUSIC = ("off", "cafe", "piano", "silk", "lofi", "pop", "dance")
 
 IN_BPS = 24000 * 2                                   # 大模型出的 / worker 要的: 24kHz 单声道 16 位
 LIVE_BACKLOG = 6                                     # 网页那路最多攒几片 (0.25 秒一片 = 1.5 秒), 再多就跳到最新
@@ -74,10 +77,9 @@ IDLE_S = 30.0                                        # 多久没人说话她自�
 LAG_S = 1.5                                          # 一句说完比按实时算的多等几秒 (显卡要等整句才开始画)
 MIC_WRAP = "请把【】里的话原样念出来，只念【】里面的字，不回答、不加字：【{}】"
 # 12-18 他看完规矩清单「都去掉」: 人设只剩身份 + 网页上的「人设补充」(其他 8 条规矩不加);
-# 12-19 他「可以」只把「会做动作」这一条 (act) 加回人设。sing 占位仍留着给 format 用, 不拼进去。
-PERSONA = "你是{name}，正在抖音直播间直播的 AI 虚拟主播。{who}\n{act}"
+PERSONA = "你是{name}，正在抖音直播间直播的 AI 虚拟主播。{who}\n{act}\n{sing}"
 # 唱歌: 只有 SONGS_DIR 里真有歌才提点歌 (12-18 没配歌的台, 她开场和冷场都在喊「发点歌」, 点了又唱不了)
-SING_YES = "- 你会唱这几首歌：{songs}。观众发「点歌」加歌名你就唱；点别的歌就说还没学会。"
+SING_YES = "歌单：{songs}。只有对方明确点了歌单内的歌时，简短回答“好，这就为你播放《歌名》。”替换为实际歌名，随后由系统播放，无需解释演唱能力或念歌词。歌单外的歌请说明还没有，没听清歌名就请对方再说一遍。对方明确要求切歌或停止当前歌曲时，只回答“好，已停止播放。”"
 SING_NO = "- 你不会唱歌，也不接点歌。别主动提唱歌、点歌；有人让你唱，就笑着说今天先不唱，换个话题聊。"
 GREETING = "（直播刚开始。跟大家打个招呼，欢迎大家在公屏聊天。{sing}）"
 GREETING_SING = "也可以告诉大家发「点歌」加歌名，点你会唱的歌。"
@@ -245,25 +247,80 @@ def worker_portrait(image: bytes) -> bytes:
 # ── 歌 ───────────────────────────────────────────────────────────────────────
 
 
-def load_songs() -> dict[str, bytes]:
-    d = env("SONGS_DIR")
-    out: dict[str, bytes] = {}
-    if not d or not pathlib.Path(d).is_dir():
-        return out
-    import av
+def voice_song(text: str, songs, *, active=False, name="") -> tuple[str, str]:
+    """只处理麦克风最终转写。歌名本身、闲聊和否定句都不触发播放。"""
+    def compact(s):
+        return re.sub(r"[\W_]+", "", s).casefold()
 
-    for f in sorted(pathlib.Path(d).iterdir()):
-        if f.suffix.lower() not in (".wav", ".mp3", ".m4a", ".flac", ".ogg"):
+    words = compact(text)
+    command = words.removeprefix(compact(name))
+    # 只接受完整口令，唱歌期间才兼容“切歌”的同音误识别。
+    if active:
+        command = re.sub(r"切割|切哥|切个", "切歌", command)
+    if re.fullmatch(r"(?:请|帮我|麻烦你|给我|先|可以|能不能|你|快){0,5}"
+                    r"(?:切歌(?:切歌){0,2}|下一首歌?|换一?首歌?|"
+                    r"(?:别|不要)(?:再)?(?:唱|放|播放)(?:歌|音乐)?|"
+                    r"(?:把)?(?:这首歌?|歌曲|歌|音乐)?"
+                    r"(?:停{1,4}|停止|暂停|切|关)(?:下来|一下|掉|下|了)?"
+                    r"(?:播放|唱歌|唱|放)?(?:这首歌?|歌曲|歌|音乐)?)"
+                    r"(?:吧|啊|了|谢谢|好吗|可以吗|行吗){0,3}", command) and command not in ("切", "关"):
+        return "skip", ""
+    if re.search(r"别|不想|不要|不用|不许|(?<!能)不能|不唱|不放|不听|没想|没让|怎么点歌|谁唱|唱过|唱的是|喜欢唱|正在唱|刚才唱", words):
+        return "", ""
+    # 歌名从句尾匹配，先试长歌名，避免把“后来发生了什么”当成《后来》。
+    cue = re.search(r"点歌|点一首|点个|唱|想听|要听|来一首|来首|播放|放一首|放首|换成|换一?首|切到|切成|给我放|帮我放|^放", words)
+    if not cue:
+        return "", ""
+    tail = words[cue.end():]
+    for name in sorted(songs, key=len, reverse=True):
+        title = compact(name)
+        if not title or title not in tail:
             continue
-        pcm = bytearray()
-        with contextlib.suppress(Exception), av.open(str(f)) as c:
+        before, _, after = tail.rpartition(title)
+        if len(before) > 18 or re.search(r"不是|听过|名字|歌词|哪首|什么|还是|或者|以及", before):
+            continue
+        if not re.fullmatch(r"(?:这首歌?|给我听|听听|可以吗|行吗|好不好|好吗|谢谢|好嘛|好么|[吧呀啊嘛吗呢呗啦了])*", after):
+            continue
+        if not re.fullmatch(r"(?:你唱|你放|你播放|你来唱|唱)?(?:一首歌?|首歌?|歌|个|一下|一曲|一段|一遍|一支|一首歌叫|一首叫)?"
+                            r"(?:.{1,12}的|周杰伦|刘若英|邓丽君|王菲|五月天|林俊杰|田馥甄|薛之谦|光良|陈小春)?", before):
+            continue
+        return "play", name
+    return "", ""
+
+
+def confirmed_song(reply: str, songs) -> str:
+    """仅在麦克风本轮缺失转写时使用，必须是明确的播放确认和单一歌名。"""
+    match = re.fullmatch(
+        r"(?:好(?:的|嘞|啊)?[，,！!。]?)?(?:这就|马上|现在)(?:为你|给你)播放《([^《》]+)》[。！!]?",
+        re.sub(r"\s+", "", reply))
+    return match[1] if match and match[1] in songs else ""
+
+
+def song_files() -> dict[str, pathlib.Path]:
+    d = env("SONGS_DIR")
+    if not d and env("PRESETS_DIR"):
+        d = str(pathlib.Path(env("PRESETS_DIR")) / "songs")
+    if not d or not pathlib.Path(d).is_dir():
+        return {}
+    return {f.stem: f for f in sorted(pathlib.Path(d).iterdir())
+            if f.is_file() and f.suffix.lower() in (".wav", ".mp3", ".m4a", ".flac", ".ogg")}
+
+
+def decode_song(path: pathlib.Path) -> bytes:
+    import av
+    pcm = bytearray()
+    try:
+        with av.open(str(path)) as c:
             rs = av.AudioResampler(format="s16", layout="mono", rate=24000)
             for fr in c.decode(audio=0):
                 for r in rs.resample(fr):
                     pcm += bytes(r.planes[0])[: r.samples * 2]
-        if pcm:
-            out[f.stem] = bytes(pcm)
-    return out
+            for r in rs.resample(None):
+                pcm += bytes(r.planes[0])[: r.samples * 2]
+    except Exception:
+        log.exception("歌曲解码失败 %s", path.name)
+        return b""
+    return bytes(pcm)
 
 
 # ── 预设形象 (可选) ────────────────────────────────────────────────────────────
@@ -322,8 +379,14 @@ class Brain:
         self.ws = None
         self.created = asyncio.Event()
         self.task: asyncio.Task | None = None
+        self.connected = asyncio.Event()
+        self.closed = False
 
     async def connect(self) -> None:
+        await self._open()
+        self.task = asyncio.create_task(self._listen())
+
+    async def _open(self) -> None:
         import websockets
 
         url = env("REALTIME_URL") or "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"
@@ -334,7 +397,35 @@ class Brain:
         sess = {"modalities": ["text", "audio"], "instructions": self.instructions, "voice": self.voice,
                 "input_audio_format": "pcm16", "output_audio_format": "pcm16", "turn_detection": None}
         await self.ws.send(json.dumps({"type": "session.update", "session": sess}))
-        self.task = asyncio.create_task(self._read())
+        if self.mic:
+            await self._configure_mic(True)
+        self.connected.set()
+
+    async def _listen(self) -> None:
+        # 唱长歌时可能超过语音服务的空闲时限。只重建语音会话，保留显卡和直播连接。
+        delay = 1
+        while not self.closed:
+            started = time.monotonic()
+            await self._read()
+            self.connected.clear()
+            if self.closed:
+                return
+            if time.monotonic() - started > 30:
+                delay = 1
+            while not self.closed:
+                if self.ws is not None:
+                    with contextlib.suppress(Exception):
+                        await self.ws.close()
+                    self.ws = None
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 15)
+                try:
+                    await self._open()
+                except Exception as e:
+                    log.warning("语音重连失败: %s", type(e).__name__)
+                    continue
+                log.info("语音连接已恢复")
+                break
 
     async def _read(self) -> None:
         try:
@@ -366,10 +457,15 @@ class Brain:
         await self.on_done()
 
     async def set_mic(self, on: bool) -> None:
-        """开麦 = 让模型自己听: 服务端断句 (停顿 0.4 秒算说完) 后自动回答, 并把听到的字转出来 (拿来认动作)。"""
-        if self.ws is None or on == self.mic:
+        """模型直接听音并回答，最终转写用来执行动作、点歌和切歌。"""
+        if on == self.mic:
             return
         self.mic = on
+        if self.connected.is_set():
+            with contextlib.suppress(ConnectionClosed):
+                await self._configure_mic(on)
+
+    async def _configure_mic(self, on: bool) -> None:
         sess = {"turn_detection": MIC_VAD if on else None}
         if on and not env("REALTIME_OPENAI"):
             # 百炼文档: Qwen-Omni-Realtime 的输入转写默认 qwen3-asr-flash-realtime (12-18 之前误写成了多语种的 gummy, 短句会被猜成别的语言)
@@ -377,8 +473,9 @@ class Brain:
         await self.ws.send(json.dumps({"type": "session.update", "session": sess}))
 
     async def append(self, pcm: bytes) -> None:
-        if self.ws is not None and self.mic:
-            await self.ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()}))
+        if self.connected.is_set() and self.mic:
+            with contextlib.suppress(ConnectionClosed):
+                await self.ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()}))
 
     async def cancel(self) -> None:
         """打断她: 正在出的这条回答不要了。"""
@@ -388,16 +485,23 @@ class Brain:
                 await self.ws.send(json.dumps({"type": "response.cancel"}))
 
     async def ask(self, text: str) -> None:
+        ws = self.ws
+        if ws is None or not self.connected.is_set():
+            raise ConnectionError("语音重连中")
         self.created.clear()
-        await self.ws.send(json.dumps({"type": "conversation.item.create", "item": {
+        await ws.send(json.dumps({"type": "conversation.item.create", "item": {
             "type": "message", "role": "user", "content": [{"type": "input_text", "text": text[:1400]}]}}))
         with contextlib.suppress(asyncio.TimeoutError):            # 等 item.created 再 response.create, 不然会被静默丢掉
             await asyncio.wait_for(self.created.wait(), timeout=5)
-        await self.ws.send(json.dumps({"type": "response.create"}))
+        await ws.send(json.dumps({"type": "response.create"}))
 
     async def close(self) -> None:
+        self.closed = True
+        self.connected.clear()
         if self.task:
             self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.task
         if self.ws is not None:
             with contextlib.suppress(Exception):
                 await self.ws.close()
@@ -748,9 +852,13 @@ def relay_pull(url: str, stop: threading.Event, on_init, on_frag, on_level=None)
             src.close()
 
 
+ENGINE_NAMES = {"s3": "Vidu S3", "h3": "商汤 SenseNova-Realita H3"}
+
+
 class Worker:
-    def __init__(self, ws: web.WebSocketResponse, name: str, v: int = 1, engine: str = ""):
+    def __init__(self, ws: web.WebSocketResponse, name: str, v: int = 1, engine: str = "", engines=None):
         self.ws, self.name, self.v, self.engine = ws, name[:80], v, engine
+        self.engines = [k for k in ENGINE_NAMES if k == engine or (isinstance(engines, list) and k in engines)]
         self.lock = asyncio.Lock()
 
     async def send(self, data) -> None:
@@ -769,13 +877,14 @@ class Room:
                  renderer: str = "gpu"):
         self.app, self.image, self.name, self.voice, self.rtmp, self.max_s, self.prompt = app, image, name, voice, rtmp, max_s, prompt
         self.renderer = renderer                                    # gpu = 自建显卡 / vidu = Vidu 云端
+        self.engine = ""
         self.cloud: ViduCloud | None = None
         self.lag = LAG_S if renderer == "gpu" else 0.3              # 云端边收边画, 不用等整句
         self.t0 = time.time()                                       # Vidu 时长上限从这里算 (建好会话后重设: 连上才计费)
         songs = sorted(app["s"].songs)
         self.can_sing = bool(songs)
         self.persona = PERSONA.format(name=name, who=who.strip(),
-                                      sing=SING_YES.format(songs="".join(f"《{x}》" for x in songs[:30])) if songs else SING_NO,
+                                      sing=SING_YES.format(songs="".join(f"《{x}》" for x in songs[:60])) if songs else SING_NO,
                                       act=ACT_VIDU if renderer == "vidu" else ACT_NO)
         self.last_active = time.time()                              # 最近一次有人说话 / 她说完: 冷场计时从这里算
         self.mic_end = 0.0                                          # 开麦: 服务端判定你说完的时刻 (量延迟用)
@@ -803,7 +912,18 @@ class Room:
         self.viewers: set[asyncio.Queue] = set()
         self.stat: dict = {}
         self.singing = ""
+        self.voice_request = ""
+        self.mic_waiting = False
+        self.mic_heard = self.mute_command = False
+        self.song_reply = ""
+        self.mic_reply_audio = bytearray()
+        self.voice_reply_done = asyncio.Event()
+        self.voice_reply_done.set()
         self.motion_ok = False                                       # 显卡机 ready 时说了能不能换动作 (只有 H3)
+        self.scenes_ok, self.scene, self.scene_preset = False, "off", ""
+        self.scene_ack = {}
+        self.music_ok, self.music, self.volume = False, "off", 25
+        self.music_ack = {}
 
     def note(self, kind: str, text: str) -> None:
         self.log.append({"t": int(time.time()), "kind": kind, "text": text[:200]})
@@ -843,14 +963,20 @@ class Room:
             raise web.HTTPBadGateway(text=f"大模型连不上: {type(e).__name__}") from e
         self.started = time.time()
         self.tasks = [asyncio.create_task(self._loop()), asyncio.create_task(self._watch())]
-        who = "Vidu 云端" if self.renderer == "vidu" else f"显卡 {self.worker.name if self.worker else ''}"
+        who = "Vidu 云端" if self.renderer == "vidu" else f"显卡 {self.worker.name if self.worker else ''} {ENGINE_NAMES.get(self.engine, '')}"
         self.note("sys", f"开播 · {self.name} · 嗓子 {self.voice} · {who} · {'直推' if self.rtmp else '只预览'}")
 
     async def _start_gpu(self) -> None:
         if self.worker is None:
             raise web.HTTPServiceUnavailable(text="显卡机没连上 (worker.py 没在跑?)")
-        msg = {"type": "start", "session": self.sid, "size": gpu_size()[0], "upscale": gpu_size()[1], "rtmp": self.rtmp,
-               "prompt": self.prompt, "max_s": self.max_s}
+        self.engine = self.engine or self.worker.engine
+        if self.engine and self.engine not in self.worker.engines:
+            raise web.HTTPBadRequest(text="显卡未启用所选模型，请刷新后重选")
+        msg = {"type": "start", "session": self.sid, "engine": self.engine,
+               "size": gpu_size()[0], "upscale": gpu_size()[1], "rtmp": self.rtmp,
+               "prompt": self.prompt, "max_s": self.max_s, "scenes": True, "scene": self.scene,
+               "scene_preset": self.scene_preset, "desk": self.scene_preset.endswith("-desk"),
+               "music": self.music, "volume": self.volume}
         # 形象图先缩小 (见 worker_portrait); v2 的 worker 自己来取 (GET /worker/image/{sid}), 旧的照旧塞在消息里
         self.gpu_image = await asyncio.to_thread(worker_portrait, self.image)
         log.info("形象图给显卡机: %d KB (原图 %d KB)", len(self.gpu_image) // 1024, len(self.image) // 1024)
@@ -929,6 +1055,18 @@ class Room:
 
     # 大模型出的声音 → 显卡机
     async def _audio(self, pcm: bytes) -> None:
+        if self.singing or self.voice_request or self.mute_command:
+            return  # 唱歌时麦克风继续听切歌指令，自动语音回复不混入歌曲。
+        # 模型偶尔比转写先出声。仅缺转写时短暂留住开头，正常聊天不等整句。
+        if self.mic_waiting and time.time() - self.mic_end < 1 and len(self.mic_reply_audio) < IN_BPS // 3:
+            self.mic_reply_audio.extend(pcm)
+            return
+        if self.mic_reply_audio:
+            pcm = bytes(self.mic_reply_audio) + pcm
+            self.mic_reply_audio.clear()
+        await self._send_reply_audio(pcm)
+
+    async def _send_reply_audio(self, pcm: bytes) -> None:
         if not self.first_audio:
             self.first_audio = time.time()
         if not self.resp_audio:                            # 这条回答的第一口声音交出去的时刻
@@ -944,6 +1082,10 @@ class Room:
         await self.send(pcm)
 
     def _text(self, delta: str) -> None:
+        if self.singing or self.voice_request or self.mute_command:
+            if self.mic_waiting:
+                self.song_reply = (self.song_reply + delta)[:120]
+            return
         if not self.txt:                                    # 新的一条回答
             self.txt_acted, self.txt_llm_n, self.txt_llm_at = False, 0, 0
             self.txt_turn += 1
@@ -972,6 +1114,30 @@ class Room:
         await self.act(text=desc, auto=True, from_reply=not ask)
 
     async def _done(self) -> None:
+        if self.singing or self.voice_request or self.mute_command:
+            if self.mic_waiting and not self.mute_command:
+                reply = re.sub(r"[\s，,。！!]+", "", self.song_reply)
+                if reply in ("好已停止播放", "好的已停止播放", "好这就为你切歌", "已停止播放"):
+                    self._stop_voice_song()
+                elif title := confirmed_song(self.song_reply, self.app["s"].songs):
+                    self._queue_voice_song(title, "语音确认补点")
+            self.mute_command = False
+            self.song_reply = ""
+            self.mic_waiting = False
+            self.mic_reply_audio.clear()
+            self.txt, self.resp_audio, self.mic_end = "", False, 0.
+            self.done.set()
+            self.voice_reply_done.set()
+            return  # 自动答复不送到播放端，也不切断歌曲。
+        if self.mic_waiting:
+            self.mic_waiting = False
+            title = confirmed_song(self.txt, self.app["s"].songs)
+            if title:
+                self._queue_voice_song(title, "语音确认补点")
+        if self.mic_reply_audio:
+            pcm = bytes(self.mic_reply_audio)
+            self.mic_reply_audio.clear()
+            await self._send_reply_audio(pcm)
         self.resp_audio = False
         await self.send({"type": "flush", "text": self.txt})
         if self.txt:
@@ -984,6 +1150,7 @@ class Room:
         self.txt = ""
         self.last_active = time.time()
         self.done.set()
+        self.voice_reply_done.set()
 
     # 开麦: 浏览器麦克风的 24k PCM → 大模型自己听、自己断句回答; 你一开口她就停
     async def mic(self, pcm: bytes) -> None:
@@ -1042,20 +1209,63 @@ class Room:
         elif self.renderer == "gpu":
             await self.send({"type": "interrupt"})
         self.txt = ""
+        self.resp_audio = False
+
+    def _queue_voice_song(self, title: str, source: str) -> None:
+        if self.closed or title in (self.singing, self.voice_request):
+            return
+        if not self.voice_request:
+            try:
+                self.queue.put_nowait({"kind": "voice_song"})
+            except asyncio.QueueFull:
+                self.note("sys", "点歌队列已满，请稍后再试")
+                return
+        self.voice_request = title
+        self.singing = ""
+        self.note("song", f"{source}《{title}》")
+
+    def _stop_voice_song(self) -> None:
+        title = self.singing or self.voice_request
+        if title:
+            self.note("song", f"语音切歌，停止《{title}》")
+            self.singing = self.voice_request = ""
+            self.voice_reply_done.set()
+            self.mute_command = True
 
     async def _mic_event(self, kind: str, text: str) -> None:
         self.last_active = time.time()
         if kind == "speech_started":
+            self.mic_heard = self.mute_command = False
+            self.song_reply = ""
+            self.mic_waiting = False
+            self.mic_reply_audio.clear()
             self.mic_end = 0.0
             self.mic_seg0 = self.mic_total - 24000 * 2 // 2  # 从判定开口前 0.5 秒存
-            await self.interrupt()
+            if not self.singing:
+                await self.interrupt()
         elif kind == "speech_stopped":
+            self.mic_waiting = self.can_sing and not self.mic_heard
+            self.voice_reply_done.clear()
             self.mic_end = time.time()
             self._mic_dump()
         elif kind == "heard" and text.strip():
+            self.mic_heard = True
+            self.mic_waiting = False
             said = text.strip()
             log.info("麦克风转写: %s", said[:120])
             self.note("mic", "你说: " + said)
+            command, title = voice_song(said, self.app["s"].songs, active=bool(self.singing or self.voice_request), name=self.name)
+            if command == "skip":
+                self._stop_voice_song()
+                return
+            if command == "play":
+                self._queue_voice_song(title, "语音点歌")
+                if self.voice_request:
+                    self.mic_reply_audio.clear()
+                    self.txt = ""
+                    if self.resp_audio:
+                        await self.interrupt()
+                return
             if (k := detect_action(said) or misheard_action(said)):
                 await self.act(k, auto=True)
             elif self.renderer == "vidu":                    # 表里没有的 (跪下、翻跟头…): 按你的原话提炼, 不等她答应
@@ -1099,8 +1309,7 @@ class Room:
             label = phrase[:30]
         if not phrase:
             return False
-        w = self.worker
-        if w is not None and w.engine == "s3" and key not in ACT:
+        if self.engine == "s3" and key not in ACT:
             return False                                # 显卡 S3 只能做开播时编码好的那几个 (动作表), 自己写的做不了
         self.recent_acts[sig] = now
         if not from_reply:
@@ -1115,33 +1324,82 @@ class Room:
     async def speak(self, text: str) -> None:
         if self.brain is None or self.closed:
             return
+        self.mic_waiting = False  # 主动搭话、弹幕和照读不触发麦克风补点。
+        self.mute_command = False
+        self.mic_reply_audio.clear()
         self.done.clear()
         self.txt, self.pcm, self.first_audio = "", 0, 0.0
-        await self.brain.ask(text)
+        try:
+            await asyncio.wait_for(self.brain.connected.wait(), timeout=8)
+            await self.brain.ask(text)
+        except (asyncio.TimeoutError, OSError, ConnectionClosed):
+            self.note("sys", "语音连接恢复中，画面继续播放")
+            self.last_active = time.time()
+            return
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self.done.wait(), timeout=60)
         # 大模型出声比实时快, 显卡按实时播, 还要等整句才开始画: 等她在画面里说完再做下一件事
         left = self.pcm / IN_BPS - (time.time() - self.first_audio if self.first_audio else 0)
         await asyncio.sleep(max(0.0, min(left, 60.0)) + 0.4 + self.lag)
 
-    async def sing(self, title: str) -> None:
+    async def sing(self, title: str, *, voice=False) -> None:
         data = self.app["s"].songs.get(title)
+        if isinstance(data, pathlib.Path):
+            data = await asyncio.to_thread(decode_song, data)
+        if self.closed or (voice and self.voice_request != title):
+            return
+        if voice:
+            self.voice_request = ""
         if not data:
+            self.note("sys", f"《{title}》加载失败，请换一首歌")
             return
         self.singing = title
         self.note("song", f"开始唱《{title}》 {len(data) / IN_BPS:.0f} 秒")
-        step, sent, t0 = IN_BPS // 10, 0, time.time()
+        # 显卡先收到一整段歌，避免逐小包实时喂入时反复切成 1 秒短句、段间补静音。
+        # 后续保持固定提前量，云端仍按实时发送。切歌时也要清掉已排队的画面。
+        lead = 8 if self.renderer == "gpu" else 0
+        hold = lead and getattr(self, "music_ok", False)
+        step, sent, t0 = IN_BPS // 10, 0, time.monotonic()
         try:
+            if hold:
+                await self.send({"type": "music_hold", "session": self.sid, "on": True})
+            if lead:
+                sent = min(len(data), lead * IN_BPS)
+                await self.send(data[:sent])
             while sent < len(data) and not self.closed and self.singing:
-                await self.send(data[sent:sent + step])
-                sent += step
-                ahead = sent / IN_BPS - (time.time() - t0)
+                chunk = data[sent:sent + step]
+                await self.send(chunk)
+                sent += len(chunk)
+                ahead = sent / IN_BPS - lead - (time.monotonic() - t0)
                 if ahead > 0:
                     await asyncio.sleep(ahead)
-            await self.send({"type": "flush"})
+            if not self.closed and self.singing:
+                await self.send({"type": "flush"})
+            elif not self.closed and self.cloud is not None:
+                await self.cloud.interrupt()
+            while lead and self.singing and not self.closed:
+                left = sent / IN_BPS - (time.monotonic() - t0)
+                if left <= 0:
+                    break
+                await asyncio.sleep(min(left, 0.1))
+            if lead and not self.singing and not self.closed:
+                await self.send({"type": "interrupt"})
         finally:
             self.singing = ""
+            if hold and not self.closed:
+                await self.send({"type": "music_hold", "session": self.sid, "on": False})
         await asyncio.sleep(self.lag + 1)
+
+    async def _play_voice_request(self):
+        # 等本轮自动回复结束，超时则取消，避免与歌曲交叠。
+        while self.voice_request and not self.closed:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.voice_reply_done.wait(), timeout=1.2)
+            if not self.voice_request or self.closed:
+                return
+            if not self.voice_reply_done.is_set() and self.brain:
+                await self.brain.cancel()
+            await self.sing(self.voice_request, voice=True)
 
     # 一轮: 攒下来的事件 → 给大模型的一段话
     def plan(self, events: list[dict]) -> tuple[str, str]:
@@ -1198,6 +1456,11 @@ class Room:
                     await asyncio.sleep(BATCH_S)
                 while not self.queue.empty() and len(events) < 40:
                     events.append(self.queue.get_nowait())
+                if any(e["kind"] == "voice_song" for e in events):
+                    await self._play_voice_request()
+                    events = [e for e in events if e["kind"] != "voice_song"]
+                    if not events:
+                        continue
                 text, song = self.plan(events)
                 if text:
                     await self.speak(text)
@@ -1233,10 +1496,28 @@ class Room:
     def on_worker_json(self, j: dict) -> None:
         t = j.get("type")
         if t == "ready":
+            if j.get("engine") in ENGINE_NAMES:
+                self.engine = j["engine"]
             self.motion_ok = bool(j.get("motion"))
+            self.scenes_ok = bool(j.get("scenes"))
+            self.music_ok = bool(j.get("music_ok"))
+            self.music = j.get("music", "off")
+            self.scene = j.get("scene", "off") if self.scenes_ok else "off"
             self.ready.set()
+        elif t == "music" and j.get("name") in MUSIC:
+            self.music, self.volume = j["name"], j["volume"]
+            ack = self.music_ack.get(j.get("request"))
+            if ack and not ack.done():
+                ack.set_result((self.music, self.volume))
+        elif t == "scene" and j.get("name") in SCENES:
+            self.scene = j["name"]
+            if j.get("error"):
+                self.note("sys", "背景合成失败，已恢复原画")
+            ack = self.scene_ack.get(j.get("request"))
+            if ack and not ack.done():
+                ack.set_result(self.scene)
         elif t == "stat":
-            self.stat = {k: j.get(k) for k in ("queued_s", "speaking", "holds", "rtmp_errors", "dropped")}
+            self.stat = {k: j.get(k) for k in ("queued_s", "speaking", "holds", "rtmp_errors", "dropped", "live_dropped")}
         elif t == "ended":
             self.why = str(j.get("why") or "worker_ended")
             self.ready.set()
@@ -1299,9 +1580,11 @@ class Room:
         since = self.t0 if self.renderer == "vidu" else self.started
         return {"on": not self.closed, "name": self.name, "voice": self.voice, "why": self.why, "pushing": bool(self.rtmp),
                 "relay": bool(self.relay_pull),
-                "renderer": self.renderer, "viewer": self.cloud.viewer if self.cloud is not None and not self.closed else {},
+                "renderer": self.renderer, "engine": self.engine, "viewer": self.cloud.viewer if self.cloud is not None and not self.closed else {},
                 "left_s": max(0, int(self.max_s - (time.time() - since))) if self.started and not self.closed else 0,
                 "singing": self.singing, "queued": self.queue.qsize(), "gpu": self.stat, "log": self.log[-40:],
+                "scenes": self.scenes_ok, "scene": self.scene,
+                "music_ok": self.music_ok, "music": self.music, "volume": self.volume,
                 "motion": (self.motion_ok and self.renderer == "gpu") or self.renderer == "vidu", "mic": bool(self.brain and self.brain.mic)}
 
 
@@ -1359,7 +1642,9 @@ async def login(request: web.Request):
 async def state(request: web.Request):
     app, r = request.app, request.app["s"].room
     w = app["s"].worker
-    return web.json_response({"worker": {"online": w is not None, "name": w.name if w else "", "enabled": bool(env("AVATAR_SECRET"))},
+    return web.json_response({"worker": {"online": w is not None, "name": w.name if w else "", "enabled": bool(env("AVATAR_SECRET")),
+                                         "engine": w.engine if w else "", "engines": w.engines if w else []},
+                              "engine_names": ENGINE_NAMES,
                               "vidu": bool(vidu_keys()),
                               "room": r.state() if r is not None else {"on": False},
                               "ingest_key": r.key if r is not None and not r.closed else "",
@@ -1396,6 +1681,18 @@ async def start(request: web.Request):
     room = Room(app, image=image, name=str(form.get("name") or "小主播")[:20], who=str(form.get("who") or "")[:2000],
                 voice=str(form.get("voice") or "Serena")[:40], rtmp=[rtmp] if rtmp else [], max_s=max_s,
                 prompt=str(form.get("prompt") or "")[:2000], renderer=renderer)
+    if renderer == "gpu":
+        room.engine = str(form.get("engine") or "")
+    if not hasattr(img, "file"):
+        room.scene_preset = p["id"]
+    if renderer == "gpu" and form.get("scene") in SCENES:
+        room.scene = form["scene"]
+    if renderer == "gpu" and form.get("music") in MUSIC:
+        room.music = form["music"]
+        volume = str(form.get("volume", "25"))
+        if not re.fullmatch(r"[0-9]{1,3}", volume) or int(volume) > 100:
+            raise web.HTTPBadRequest(text="音量应在 0 到 100 之间")
+        room.volume = int(volume)
     app["s"].room = room
     try:
         await room.start()
@@ -1435,6 +1732,59 @@ async def motion(request: web.Request):
     if not ok:
         raise web.HTTPConflict(text="这一场换不了动作 (Vidu 云端可以; 显卡机要跑 SenseNova-Realita / H3)")
     return web.json_response({"ok": True})
+
+
+@need_auth
+async def scene_image(request: web.Request):
+    name = request.match_info["name"]
+    if name not in SCENES[1:]:
+        raise web.HTTPNotFound()
+    path = HERE / "static" / (name + ".jpg")
+    if not path.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
+
+
+@need_auth
+async def scene(request: web.Request):
+    r = live_room(request.app)
+    if r is None or not r.scenes_ok or r.renderer != "gpu":
+        raise web.HTTPConflict(text="当前场次无法切换背景")
+    name = (await request.json()).get("name")
+    if name not in SCENES:
+        raise web.HTTPBadRequest(text="未知背景")
+    rid = secrets.token_hex(8)
+    ack = r.scene_ack[rid] = asyncio.get_running_loop().create_future()
+    try:
+        await r.send({"type": "scene", "session": r.sid, "name": name, "request": rid})
+        active = await asyncio.wait_for(ack, 5)
+        return web.json_response({"scene": active})
+    except asyncio.TimeoutError:
+        raise web.HTTPGatewayTimeout(text="未收到显卡确认，请重试")
+    finally:
+        r.scene_ack.pop(rid, None)
+
+
+@need_auth
+async def music(request: web.Request):
+    r = live_room(request.app)
+    if r is None or not r.music_ok or r.renderer != "gpu":
+        raise web.HTTPConflict(text="当前场次不支持背景音乐")
+    body = await request.json()
+    name, volume = body.get("name"), body.get("volume")
+    if name not in MUSIC or type(volume) is not int or not 0 <= volume <= 100:
+        raise web.HTTPBadRequest(text="请选择音乐和音量")
+    rid = secrets.token_hex(8)
+    ack = r.music_ack[rid] = asyncio.get_running_loop().create_future()
+    try:
+        await r.send({"type": "music", "session": r.sid, "name": name, "volume": volume, "request": rid})
+        if await asyncio.wait_for(ack, 5) != (name, volume):
+            raise web.HTTPBadGateway(text="背景音乐加载失败")
+        return web.json_response({"music": name, "volume": volume})
+    except asyncio.TimeoutError:
+        raise web.HTTPGatewayTimeout(text="未收到显卡确认，请重试")
+    finally:
+        r.music_ack.pop(rid, None)
 
 
 async def ingest(request: web.Request):
@@ -1552,7 +1902,8 @@ async def worker_ws(request: web.Request):
     except Exception:  # noqa: BLE001
         await ws.close()
         return ws
-    me = Worker(ws, str(hello.get("name") or "gpu"), int(hello.get("v") or 1), str(hello.get("engine") or ""))
+    me = Worker(ws, str(hello.get("gpu") or hello.get("name") or "gpu"), int(hello.get("v") or 1),
+                str(hello.get("engine") or ""), hello.get("engines"))
     old, app["s"].worker = app["s"].worker, me
     if old is not None:
         await old.ws.close()
@@ -1583,7 +1934,7 @@ class State:
     def __init__(self):
         self.worker: Worker | None = None
         self.room: Room | None = None
-        self.songs: dict[str, bytes] = load_songs()
+        self.songs = song_files()
 
 
 async def on_shutdown(app) -> None:
@@ -1609,6 +1960,9 @@ def make_app() -> web.Application:
     app.router.add_post("/api/stop", stop)
     app.router.add_post("/api/event", event)
     app.router.add_post("/api/motion", motion)
+    app.router.add_post("/api/scene", scene)
+    app.router.add_post("/api/music", music)
+    app.router.add_get("/scene/{name}.jpg", scene_image)
     app.router.add_post("/api/ingest", ingest)
     app.router.add_get("/api/preview", preview)
     app.router.add_get("/api/preset/{pid}", preset_image)

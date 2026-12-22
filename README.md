@@ -216,6 +216,8 @@ LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
 
 浏览器打开开播台，输入口令，上传形象图，点「开播」。显卡机大约 13 秒起好引擎，然后她会先跟大家打个招呼。
 
+两台开播台共用一张显卡时，给同一个 worker 额外设置 `AVATAR_SECONDARY_URL=wss://第二台域名/worker`。两台须使用同一个 `AVATAR_SECRET`，只填写可信且指向不同开播台的地址。两条连接独立重连，先开播的一方占用显卡，另一方会收到占用提示。停播清理完成后可重新申请，未成功的请求不会排队自动开播。只配原来的地址时保留单台换场行为。
+
 没有显卡机的话，开播台可以直接用 Vidu 云端出画面（见 [接入 Vidu 云端](#️-接入-vidu-云端)）：
 
 ```bash
@@ -267,21 +269,58 @@ python worker.py
 
 遇到问题先看 [常见问题](#-常见问题)。
 
+### 6. 在同一张卡上切换 S3 和 H3
+
+先安装两套引擎和权重，保留现有 S3 的启动配置。在同一个 worker 进程的环境中增加以下变量，路径改成自己的安装目录。
+
+```bash
+export LOCAVATAR_SRC=/path/to/locavatar
+export LOCAVATAR_H3_BIN="$LOCAVATAR_SRC/build-sm120a-h3/bin/h3_stream_daemon"
+export LOCAVATAR_H3_MODELS="$LOCAVATAR_SRC/models/h3-realtime"
+```
+
+重启 worker 后，在开播台选择「自建显卡」和「数字人模型」。同一时间只加载一个引擎，停播后切换模型再开播即可对比。默认引擎仍由 `LOCAVATAR_ENGINE` 决定。若以 H3 为默认引擎，可设置 `LOCAVATAR_S3_BIN` 和 `LOCAVATAR_S3_MODELS` 增加 S3。附加模型的程序和权重路径需要同时配置。编译器找不到 cuDNN 时，将 `LOCAVATAR_CUDNN_ROOT` 传给 CMake，并把该目录下的 `include` 加入编译环境的 `CPATH`。
+
 ## 🎛️ 网页开播台
 
 `studio/` 是一个 Python 单文件服务加两个静态页面，开播用到的环节都在里面：
 
-- **谁出画面**：自建显卡（worker.py）或 Vidu 云端，二选一。配了哪个就能选哪个。
+- **出画方式**：自建显卡（worker.py）或 Vidu 云端，二选一。配了哪个就能选哪个。
 - **开播**：上传形象图，写名字和人设，选嗓子，填抖音推流地址，不填就只在网页里看，再点「开播」。每场最长 4 小时。
 - **大模型**：用 OpenAI Realtime 协议的语音模型直接出 24 kHz 的声音，不用另外接 TTS。默认接阿里百炼的 Qwen-Omni-Realtime；要接 OpenAI，设 `REALTIME_URL` 和 `REALTIME_OPENAI=1`。
 - **弹幕和礼物**：弹幕攒 1 秒一起回，一次最多回最近 4 条；收到礼物马上道谢；配了 `SONGS_DIR` 时发「点歌 歌名」会唱同名的歌（没配歌她不会提点歌）；30 秒没人说话，她会自己找话聊。
 - **开麦对话**：点「开麦跟她说话」，浏览器麦克风直接送给大模型。停顿 0.5 秒算说完，她马上接话；她说话时你一开口她就停。实测（Vidu 云端）说完到大模型出声 0.74 秒。戴耳机，不然她会听到自己的声音。
 - **照着说**：你输入一句话，她原样念出来。
 - **换动作**：Vidu 云端按文字做（平台约 4 秒做出来），弹幕和你说的话里有「举右手、挥手、比心、点头……」也会自动做；显卡机跑 S3 时要给 locavatar 改一处（`--live-worker` 开播时多编码几条动作提示词、每段请求按 `action` 下标选；worker 读环境变量 `LOCAVATAR_LIVE_ACTIONS` 时就会用上，二进制里没有这个名字就当没有动作），实测举手、大爱心、比心、点赞、飞吻、敬礼等大的手臂动作都做得出来，胸前的小手势要写成「举到脸旁」这种大动作才出得来；H3（实验性：实测截帧里动作还不明显）。H3 的用法：挥手、比心、作揖感谢、点头、开心笑、惊讶、思考、点赞，或者自己写一句（英文更准）。她正在说话，动作用在下一句上；没在说话，就单独做一个约 3 秒的动作再回到待机。开场打招呼自动挥手，谢礼物自动比心。
-- **网页直接看**：右边播的就是推出去的画面，24 fps，带声音，比推流晚约 1 秒。点「只留画面」，可以让直播伴侣抓这个窗口。选 Vidu 云端时，网页进平台托管的 RTC 房间看。
+- **网页直接看**：中间播的就是推出去的画面，24 fps，带声音，比推流晚约 1 秒。点「只留画面」，可以让直播伴侣抓这个窗口。选 Vidu 云端时，网页进平台托管的 RTC 房间看。
 - **读抖音公屏**：开播用的电脑上，Chrome 装 Tampermonkey 和 `studio/gongping_reader.user.js`（开播台页面上有安装链接）。打开自己的抖音直播间网页，在脚本菜单里点「填上报地址」，粘贴开播台给的地址就行。脚本只读页面上已经显示出来的公屏，不调抖音接口，不抓包，也不登录任何账号。
 
 > **抖音规范**：虚拟人直播需要真人实时驱动，还要标注 AI 生成。开播时请在抖音那边打开「内容由 AI 生成」。开播台不往人设里加任何规矩，需要的（比如被问到就说自己是 AI 虚拟主播）自己写进人设。
+
+### 固定背景与换景（自建显卡）
+
+配置多种形象后，在左栏选择角色，再点全身、半身、托腮或桌前直播。开播前切换角色会优先保留当前构图，同一角色更换构图会保留编辑过的名字、人设和嗓子。角色名用「·半身」「·托腮」「·桌前直播」后缀分组，不带后缀的版本默认为全身。
+
+开播前和停播后，中间显示当前选中的角色形象或自己上传的图片。选好形象后，点顶部的「开播」，同一位置会变成「停播」。直播中在预览旁打开「背景」可以固定原背景，或点缩略图切换动态场景，关闭后回到模型原画。桌前预设可按各自的桌沿保留桌面和物件。大幅转身、手指、二次元配饰和发丝边缘可能有残影。
+
+合成在显卡端完成，网页预览和直推共用同一帧。启用此功能需要在 worker 环境安装支持 CUDA 的 PyTorch 和 OpenCV，并在 `models/scenes/`（可用 `AVATAR_SCENES_DIR` 指定）放入以下文件。
+
+- `matte.ts` 使用 [Robust Video Matting 官方发布的 MobileNetV3 FP16 TorchScript 模型](https://github.com/PeterL1n/RobustVideoMatting/releases)，校验值见 `scenes.py` 的 `MODEL_SHA`。模型单独安装，请遵守上游许可。
+- `volcano.mp4` 来自 [USGS / M. Zoeller 的基拉韦厄火山实拍](https://www.usgs.gov/media/videos/january-22-2025-kilauea-episode-5-lava-fountain-high-resolution-video)，`wild.mp4` 来自 [Mixkit 林间日光](https://mixkit.co/free-stock-video/sunlight-crossing-the-branches-of-trees-1709/)。
+- 新增的 Mixkit 场景包括[海边日落](https://mixkit.co/free-stock-video/sunset-from-a-peaceful-beach-44496/)、[山间瀑布](https://mixkit.co/free-stock-video/waterfall-landscape-572/)、[都市夜景](https://mixkit.co/free-stock-video/city-seen-from-the-heights-at-night-5011/)、[雨天窗景](https://mixkit.co/free-stock-video/window-on-a-rainy-day-2846/)、[暖冬壁炉](https://mixkit.co/free-stock-video/a-fireplace-lit-at-christmas-time-2707/)、[珊瑚海底](https://mixkit.co/free-stock-video/multicolored-coral-shot-with-fish-projections-4020/)。舞台和极光为程序生成。每个场景使用同名的 JPG 和 MP4，视频规格为 576×864 或 384×576、24 fps、288 帧。选择时先显示静帧，再异步加载视频，最多缓存最近 3 段循环。替换视频后需重启 worker。
+- `volcano.jpg` 和 `wild.jpg` 是解码失败时回退用的 [火山](https://unsplash.com/photos/a-volcano-erupts-lava-as-it-erupts-into-the-night-sky-cZvdFHd2mVQ) 和 [山林](https://unsplash.com/photos/lush-green-valley-with-pine-trees-and-mountains-FIOGKSi6lgA) 竖版照片。网页缩略图放在 `studio/static/`。
+
+首次开播会多花几秒预热模型。缺少模型或加载失败时，继续使用原画，开播后隐藏切换控件。Vidu 云端模式不提供此功能。
+
+场景图、缩略图和音视频请自行准备。桌前形象的 ID 可用 `-desk` 结尾。可选的 `models/scenes/desk.json` 用 300×450 参考图坐标标记桌沿高度和需要保护的区域，例如 `{"edges":{"host":370},"interiors":{"host":[[110,100],[190,100],[210,360],[90,360]]}}` 对应 `host-desk`。
+
+### 背景音乐和点歌
+
+「音乐」默认关闭。自建显卡开播后在预览旁点曲名、调音量，人物说话时降低音乐音量，点歌时暂停，歌曲缓冲播完再恢复。音乐只混入最终输出，不驱动口型。将 `cafe.wav`、`piano.wav`、`silk.wav`、`lofi.wav`、`pop.wav`、`dance.wav` 放入场景目录下的 `music/`，使用 24 kHz 单声道 16 位 PCM。
+
+开播后，从左侧「歌单」下拉列表中选中歌名，再点「点歌」。观众可发「点歌 甜蜜蜜」或「切歌」。开麦后可说「唱一首后来吧」「切到夜曲」。说「切歌」「停止」「别唱了」可停止当前歌曲，直播和麦克风保持开启。右侧会记录点歌、开唱和语音停歌。麦克风转写缺失时，仅根据本轮明确的播放或停歌确认补执行，歌曲须在歌单中。
+
+将歌曲放入 `SONGS_DIR`（默认 `PRESETS_DIR/songs`），按歌名命名，开播台服务启动时索引文件，点歌时才解码。点歌播放文件原声并驱动口型。
 
 ## ☁️ 接入 Vidu 云端
 

@@ -5,3 +5,17 @@ work/
 models/
 locavatar/
 .env
+.env.*
+presets/
+songs/
+studio/static/*.jpg
+desk.json
+*.safetensors
+*.wav
+*.mp3
+*.mp4
+*.log
+*.env
+*.pem
+*.key
+presets.json

@@ -265,7 +265,22 @@ python worker.py
 
 Stuck? See the [FAQ](#-faq).
 
+### 6. Compare S3 and H3 on one GPU
+
+Keep the default S3 configuration. Install the H3 binary, dependencies and weights from step 5. Add these variables to the worker environment and restart it.
+
+```bash
+export LOCAVATAR_SRC=/path/to/locavatar
+export LOCAVATAR_H3_BIN="$LOCAVATAR_SRC/build-sm120a-h3/bin/h3_stream_daemon"
+export LOCAVATAR_H3_MODELS="$LOCAVATAR_SRC/models/h3-realtime"
+```
+
+Choose the GPU renderer and model before starting. Stop the session before switching models. The studio keeps the selected portrait. With H3 as the default, use `LOCAVATAR_S3_BIN` and `LOCAVATAR_S3_MODELS` for the second engine. If needed, set `AVATAR_SECONDARY_URL` to a second trusted studio using the same shared secret. Only one session can own the GPU at a time.
+
 ## 🎛️ Web studio
+
+The studio previews the selected portrait before streaming. During a GPU session, optional background and music controls appear beside the stream. Supply your own assets in `models/scenes/` on the worker, with optional JPG thumbnails in `studio/static/`. See the [scene setup](README.md#固定背景与换景自建显卡) for model and media formats. Background music ducks under speech and pauses during songs. Put authorized recordings in `SONGS_DIR` on the studio host to enable the song picker and Mandarin voice commands. Saying “停止” or “切歌” stops the song and leaves the stream running.
+
 
 `studio/` is a single-file Python server plus two static pages. It covers everything a stream needs:
 
