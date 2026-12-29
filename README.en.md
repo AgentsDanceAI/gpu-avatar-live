@@ -26,7 +26,8 @@
 </p>
 
 <p align="center">
-  <img src="img/07-studio.png" alt="Web studio: settings and chat on the left, the live picture being pushed on the right" width="860">
+  <img src="img/09-studio-qinghe.png" alt="Studio with chat, song requests, gifts, backgrounds, music, microphone and gesture controls" width="860"><br>
+  <sub>Studio example · The center panel shows Qinghe’s original portrait.</sub>
 </p>
 
 > **⚠️ Read the licenses first.** The code in this repo is MIT, but the locavatar engine and the model weights it drives have their own licenses. Neither the Vidu S3 Community License nor the MiniMax H3 license (which covers the SenseNova-Realita weights) **covers the United States, the United Kingdom, the European Union or South Korea**; commercial use must show "Vidu S3" or "MiniMax H3" in the UI; above US$1M (Vidu S3) or US$20M (MiniMax H3) in annual revenue you need separate authorization. See [Licenses & compliance](#️-licenses--compliance).

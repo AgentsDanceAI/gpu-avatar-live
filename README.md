@@ -26,7 +26,8 @@
 </p>
 
 <p align="center">
-  <img src="img/07-studio.png" alt="网页开播台：左边开播设置和弹幕，右边是推出去的真画面" width="860">
+  <img src="img/09-studio-qinghe.png" alt="数字人开播台：弹幕、点歌、礼物、背景、音乐、麦克风和动作控制" width="860"><br>
+  <sub>开播台界面示例 · 中间为青禾的角色原图预览</sub>
 </p>
 
 > **⚠️ 先读许可**：本仓库代码是 MIT，但它驱动的 locavatar 引擎和模型权重各有许可。Vidu S3 社区许可和 MiniMax H3 许可（SenseNova-Realita 的权重）都**不覆盖美国、英国、欧盟、韩国**；商用要在界面上标注「Vidu S3」或「MiniMax H3」；年收入分别超过 100 万美元、2000 万美元要另拿授权。详见 [许可与合规](#️-许可与合规)。
