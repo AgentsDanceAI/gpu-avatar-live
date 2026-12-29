@@ -149,7 +149,8 @@
   <div class="side">
     <div class="card" id="setup">
       <label for="renderer">出画方式</label>
-      <select id="renderer"><option value="gpu">自建显卡</option><option value="vidu">Vidu 云端 (按秒计费)</option></select>
+      <select id="renderer"><option value="gpu">自建显卡</option><option value="vidu">Vidu 云端 (按秒计费)</option><option value="realita">商汤 Realita 云端</option></select>
+      <small id="realitaInfo" hidden>云端将接收形象图、外观描述、动作和主播音频。留空推流地址可网页预览，填写后仅直推。预览也消耗额度，单场最多 15 分钟。</small>
       <div id="engineBox" hidden>
         <label for="engine">数字人模型</label>
         <select id="engine"></select>
@@ -216,6 +217,7 @@
       <div class="stage">
         <img id="portrait" alt="选中的角色形象" hidden>
         <video id="video" playsinline muted hidden></video>
+        <video id="realitaVideo" autoplay playsinline muted hidden></video>
         <video id="rtc" autoplay playsinline muted hidden></video>
         <img id="img" alt="" hidden>
         <canvas id="lastFrame" hidden aria-hidden="true"></canvas>
@@ -355,7 +357,19 @@
     const r = s.room, w = s.worker, sel = $("#renderer");
     updateSongs(s.songs || [], r);
     sel.options[0].disabled = !w.enabled; sel.options[1].disabled = !s.vidu;
-    if (sel.selectedOptions[0]?.disabled) sel.value = s.vidu && !w.online ? "vidu" : "gpu";
+    sel.options[2].disabled = !s.realita;
+    if (r.on && r.renderer) sel.value = r.renderer;
+    if (sel.selectedOptions[0]?.disabled) sel.value = w.online ? "gpu" : s.vidu ? "vidu" : s.realita ? "realita" : "gpu";
+    $("#realitaInfo").hidden = sel.value !== "realita";
+    const duration = $("#minutes");
+    if (sel.value === "realita" && duration.max !== "15") {
+      duration.dataset.previous = duration.value;
+      duration.max = "15";
+      duration.value = "1";
+    } else if (sel.value !== "realita" && duration.max === "15") {
+      duration.max = "240";
+      duration.value = duration.dataset.previous || "30";
+    }
     const model = $("#engine"), engines = w.engines || [], labels = s.engine_names || {};
     if (model.dataset.engines !== engines.join(",")) {
       const preferred = model.value || w.engine;
@@ -366,7 +380,7 @@
     if (r.on && engines.includes(r.engine)) model.value = r.engine;
     $("#engineBox").hidden = sel.value !== "gpu" || !engines.length;
     model.disabled = starting || r.on || engines.length < 2;
-    sel.disabled = starting;
+    sel.disabled = starting || r.on;
     $("#scenes").hidden = !r.on || !r.scenes;
     $("#musicBox").hidden = !r.on || !r.music_ok;
     if (r.on && r.music_ok && !musicBusy && !editingVolume && revision === musicRevision) {
@@ -376,7 +390,7 @@
     }
     showMusic(r);
     if (!sceneBusy && version === sceneVersion) drawScene(r.on ? r.scene || "off" : selectedScene);
-    const can = sel.value === "vidu" ? s.vidu : w.online;
+    const can = sel.value === "realita" ? s.realita : sel.value === "vidu" ? s.vidu : w.online;
     $("#start").hidden = !!r.on;
     $("#stop").hidden = !r.on;
     $("#start").disabled = starting || stopping || !can;
@@ -397,9 +411,22 @@
     const activeModel = r.on && r.renderer === "gpu" ? labels[r.engine] : "";
     $("#top").textContent = [!w.enabled ? "" : w.online ? [w.name, activeModel].filter(Boolean).join(" · ") : "显卡机没连上 (worker.py 没在跑?)",
       s.vidu ? "Vidu 云端可用" : "",
+      s.realita ? (r.on && r.renderer === "realita" ? "商汤 Realita 云端 · 使用中" : "商汤 Realita 已配置") : "",
       r.on ? `在播 ${r.name} 剩 ${mmss(r.left_s)}${r.pushing ? " · 直推中" : ""}${r.singing ? " · 在唱《" + r.singing + "》" : ""}${g.holds ? " · 停顿 " + g.holds + " 帧" : ""}` : (r.why ? "已停: " + r.why : "")].filter(Boolean).join("　");
     $("#log").innerHTML = (r.log || []).slice().reverse().map((l) => `<div class="${l.kind}">${new Date(l.t * 1000).toTimeString().slice(0, 8)} ${esc(l.text)}</div>`).join("");
     // Vidu 配了转流 (r.relay): 跟显卡一样走 /ws/stream 播分片 MP4, 不进 RTC 房间 (12-18 他 Mac 的 Clash 全局模式拉不下 RTC 画面)
+    if (r.on && r.renderer === "realita") {
+      if (rtc.engine) rtcLeave();
+      showLive(false, true);
+      if (r.viewer?.token) previewRealita(r.viewer);
+      else {
+        leaveAgora();
+        $("#empty").hidden = false;
+        $("#empty").textContent = !r.left_s ? "正在连接商汤…" : "商汤云端直推 · 请在接收端查看画面";
+      }
+      return;
+    }
+    leaveAgora();
     const useRtc = r.on && r.renderer === "vidu" && !r.relay;
     showLive(!useRtc && !!r.on && !!r.left_s, useRtc);
     if (useRtc) rtcShow(r.viewer || {});
@@ -407,6 +434,82 @@
   }
 
   /* ── Vidu 云端: 网页进平台托管的 RTC 房间 (阿里云 ARTC) 看她, 只收不发 ── */
+  // The browser is a subscriber. No camera, microphone or publishing token here.
+  let agoraSession = null;
+  function leaveAgora() {
+    const old = agoraSession;
+    if (!old) return;
+    agoraSession = null;
+    clearTimeout(old.timer);
+    old.client?.removeAllListeners();
+    old.client?.leave().catch(() => {});
+    const video = $("#realitaVideo");
+    video.srcObject = null;
+    video.hidden = true;
+    $("#rtcStat").hidden = true;
+  }
+  async function previewRealita(viewer) {
+    if (agoraSession?.token === viewer.token) return;
+    leaveAgora();
+    const session = agoraSession = { token: viewer.token };
+    const current = () => session === agoraSession;
+    const video = $("#realitaVideo");
+    video.hidden = false;
+    rlog("正在连接商汤 Realita 预览");
+    session.timer = setTimeout(() => {
+      if (current()) rlog("预览尚未出画，请检查网络。会话仍在计时，可点击停播");
+    }, 15000);
+    try {
+      if (!window.AgoraRTC) await new Promise((resolve, reject) => {
+        const tag = document.createElement("script");
+        tag.src = "https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.24.0/AgoraRTC_N-production.js";
+        tag.integrity = "sha384-esPXY1puO5R4B+EOGrljUrSMdEV8DDEvv/yAmdhd8HTTOHGcoVgxj4em53wke60X";
+        tag.crossOrigin = "anonymous";
+        tag.onload = resolve;
+        tag.onerror = reject;
+        document.head.appendChild(tag);
+      });
+      if (!current()) return;
+      AgoraRTC.setLogLevel(4);
+      AgoraRTC.disableLogUpload?.();
+      const client = session.client = AgoraRTC.createClient({mode:"live", codec:"h264"});
+      const media = new MediaStream();
+      video.srcObject = media;
+      client.on("user-published", async (user, kind) => {
+        if (!current() || String(user.uid) !== viewer.avatar || !["video","audio"].includes(kind)) return;
+        try {
+          await client.subscribe(user, kind);
+          if (!current()) return;
+          for (const t of media.getTracks()) if (t.kind === kind) media.removeTrack(t);
+          media.addTrack(user[kind + "Track"].getMediaStreamTrack());
+          video.muted = !soundOn;
+          try { await video.play(); }
+          catch (_) {
+            if (!current()) return;
+            video.muted = true;
+            await video.play();
+            blockedSound = true;
+          }
+          if (current() && media.getVideoTracks().length) {
+            clearTimeout(session.timer);
+            rlog(video.muted && soundOn ? "点击页面播放声音" : "商汤 Realita · 网页预览");
+          }
+        } catch (_) {
+          if (current()) rlog("商汤音视频订阅失败，刷新重试或停播");
+        }
+      });
+      await client.setClientRole("audience");
+      if (!current()) return;
+      await client.join(viewer.app, viewer.channel, viewer.token, viewer.uid);
+      if (!current()) await client.leave();
+    } catch (_) {
+      if (current()) {
+        clearTimeout(session.timer);
+        rlog("商汤预览连接失败，会话仍在计时。请停播或刷新重试");
+      }
+    }
+  }
+
   const RTC_SDK = "https://g.alicdn.com/apsara-media-box/imp-web-rtc/7.1.9/aliyun-rtc-sdk.js";
   const rtc = { engine: null, token: "", joining: false, failed: "" };
   const loadSdk = () => window.AliRtcEngine ? Promise.resolve() : new Promise((ok, bad) => {
@@ -679,10 +782,15 @@
     if (f) fd.append("image", f); else fd.append("preset", chosen);
     for (const k of ["renderer", "name", "who", "prompt", "voice", "rtmp", "minutes"]) fd.append(k, $("#" + k).value.trim());
     if (fd.get("renderer") === "gpu" && $("#engine").value) fd.append("engine", $("#engine").value);
+    if (fd.get("renderer") === "realita") {
+      if (!(Number(fd.get("minutes")) >= 1 && Number(fd.get("minutes")) <= 15 && Number.isInteger(Number(fd.get("minutes"))))) {
+        say("商汤单场时长请填写 1 至 15 的整数"); return;
+      }
+    }
     starting = true;
     $("#engine").disabled = $("#renderer").disabled = true;
     $("#start").textContent = "开播中…";
-    $("#start").disabled = true; say($("#renderer").value === "vidu" ? "开播中… Vidu 建会话: 用过的形象几秒, 新形象第一次要 1 分钟左右 (连上之后才按秒计费)" : "开播中… 显卡机起引擎要十几秒");
+    $("#start").disabled = true; say($("#renderer").value === "realita" ? "正在连接商汤 Realita 云端…" : $("#renderer").value === "vidu" ? "开播中… Vidu 建会话: 用过的形象几秒, 新形象第一次要 1 分钟左右 (连上之后才按秒计费)" : "开播中… 显卡机起引擎要十几秒");
     try { await api("/api/start", fd); $("#rtmp").value = ""; say("已开播", true); } catch (e) { say("开播失败: " + e.message); }
     starting = false;
     $("#start").textContent = "开播";
@@ -692,11 +800,14 @@
     stopping = true;
     $("#stop").disabled = true;
     $("#stop").textContent = "停播中…";
-    try { await api("/api/stop", {}); liveStop(); await rtcLeave(); say("已停播"); }
+    try { await api("/api/stop", {}); leaveAgora(); liveStop(); await rtcLeave(); say("已停播"); }
     catch (e) { say("停播失败，请重试"); }
     finally { stopping = false; $("#stop").textContent = "停播"; refresh(); }
   };
-  $("#renderer").onchange = () => refresh();
+  $("#renderer").onchange = () => {
+    $("#start").disabled = true;
+    refresh();
+  };
 
   /* ── 点歌：复用弹幕指令，等待主播回应时避免重复点歌 ── */
   const pickSong = $("#songPick"), requestSong = $("#songRequest"), skipSong = $("#songSkip");
@@ -867,7 +978,7 @@
     mic.on = true; micUi();
   }
   function setSound(on) {
-    soundOn = on; $("#video").muted = !soundOn; $("#sound").textContent = soundOn ? "关声音" : "开声音";
+    soundOn = on; $("#realitaVideo").muted = !soundOn; $("#video").muted = !soundOn; $("#sound").textContent = soundOn ? "关声音" : "开声音";
     try { rtc.engine?.subscribeAllRemoteAudioStreams?.(soundOn); rtc.engine?.muteAllRemoteAudioPlaying?.(!soundOn); } catch (_e) {}
   }
   // 开麦 = 要跟她对话: 顺手把预览的声音打开 (刷新后默认静音, 不开就听不到她回你)
@@ -876,7 +987,7 @@
   $("#sound").onclick = () => setSound(!soundOn);
   setSound(true);
   addEventListener("pointerdown", () => {                   // 第一次点页面: 补上浏览器拦下的声音和收音
-    if (blockedSound && soundOn) { blockedSound = false; $("#video").muted = false; say("", true); }
+    if (blockedSound && soundOn) { blockedSound = false; $("#realitaVideo").muted = false; $("#video").muted = false; say("", true); }
     if (mic.ctx && mic.ctx.state !== "running") mic.ctx.resume().catch(() => {});
   }, true);
   $("#clean").onclick = () => document.body.classList.add("clean");

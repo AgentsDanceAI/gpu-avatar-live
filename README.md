@@ -225,7 +225,7 @@ STUDIO_TOKEN=网页登录口令 REALTIME_API_KEY=百炼的 Key VIDU_API_KEY=Vidu
 STUDIO_MAX_SECONDS=30 python studio/studio.py        # 先试 30 秒; 正式开播去掉这一项
 ```
 
-> `STUDIO_TOKEN`、`REALTIME_API_KEY` 必填；`AVATAR_SECRET`（自建显卡）和 `VIDU_API_KEY`（Vidu 云端）至少配一个，缺了开播台会拒绝启动。放到公网时，请挂在 HTTPS 反向代理（Caddy / Nginx）后面，worker 用 `wss://` 连。
+> `STUDIO_TOKEN`、`REALTIME_API_KEY` 必填；`AVATAR_SECRET`（自建显卡）、`VIDU_API_KEY`（Vidu 云端）、`REALITA_AK` + `REALITA_SK`（商汤云端）至少配一组，缺了开播台会拒绝启动。放到公网时，请挂在 HTTPS 反向代理（Caddy / Nginx）后面，worker 用 `wss://` 连。
 
 ### 5. 换成 SenseNova-Realita（H3）
 
@@ -322,6 +322,16 @@ export LOCAVATAR_H3_MODELS="$LOCAVATAR_SRC/models/h3-realtime"
 
 将歌曲放入 `SONGS_DIR`（默认 `PRESETS_DIR/songs`），按歌名命名，开播台服务启动时索引文件，点歌时才解码。点歌播放文件原声并驱动口型。
 
+## 商汤 Realita 云端
+
+在服务端配置 `STUDIO_TOKEN`、`REALTIME_API_KEY` 和商汤提供的 `REALITA_AK`、`REALITA_SK`，再执行 `python studio/studio.py`。使用 [Realita 云服务](https://www.sensetime.com/cn/products/realita) 时可以不启动 GPU worker。本地 H3 仍从「自建显卡」中选择。
+
+1. 在「出画方式」选择「商汤 Realita 云端」，使用有权上传的照片。外观描述、动作、照片及主播的 24 kHz 单声道音频会发给商汤。账号密钥留在服务端，勿将带 JWT 的连接地址写入日志。
+2. 留空推流地址可在浏览器预览。页面通过 HTTPS 加载声网 Web SDK 4.24.0，以观众身份订阅数字人。填写推流地址后由商汤直推到该地址，请在接收端检查画面。两种输出每场选一种。
+3. 预览也消耗额度。首次选择默认 1 分钟，开播台上限 15 分钟，可用 `STUDIO_MAX_SECONDS` 进一步缩短。关标签页不会停播，请点击「停播」。失败时不自动转到其他付费云服务。
+
+运行 `python -m unittest test_realita` 可在本地模拟预览、直推、动作、打断和停播，无需账号。测试不能代替实际验收。
+
 ## ☁️ 接入 Vidu 云端
 
 没有显卡、或者想先试效果的话，开播台可以直接用 Vidu 开放平台的「实时交互数字人组件版」出画面。大模型、弹幕、礼物这些逻辑还在你自己的开播台里，Vidu 只负责把声音渲成会动嘴的人，再从平台托管的房间直推抖音。
@@ -367,8 +377,9 @@ export LOCAVATAR_H3_MODELS="$LOCAVATAR_SRC/models/h3-realtime"
 |---|---|---|
 | `STUDIO_TOKEN` | 必填 | 网页登录口令 |
 | `REALTIME_API_KEY` | 必填 | 百炼或 OpenAI 的 Key |
-| `AVATAR_SECRET` | 二选一 | 自建显卡：和显卡机共用的报到密钥 |
-| `VIDU_API_KEY` | 二选一 | Vidu 云端：Vidu 开放平台的 API Key |
+| `AVATAR_SECRET` | 三选一 | 自建显卡：和显卡机共用的报到密钥 |
+| `VIDU_API_KEY` | 三选一 | Vidu 云端：Vidu 开放平台的 API Key |
+| `REALITA_AK` + `REALITA_SK` | 三选一 | 商汤云端，需同时提供 |
 | `VIDU_API_KEYS` | 空 | 有好几个 Vidu 号时用：`名字=key,名字=key`。每次开播先问各号的积分包，挑最早到期、余额不少于 `VIDU_MIN_CREDITS`（默认 45，Vidu 平台自己的下限）的号先用，快过期的积分先花掉；这一场最长播到这个号的积分用完（1 积分/秒），下一场自动换下一个号 |
 | `VIDU_API_URL` | `https://api.vidu.cn` | Vidu 接口地址（国内站） |
 | `VIDU_MODEL` / `VIDU_RESOLUTION` | `vidu-s3` / `720p` | Vidu 云端用的模型和清晰度 |
@@ -485,7 +496,7 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 
 ## 🛡️ 安全须知
 
-- 开播台缺 `STUDIO_TOKEN`、或者 `AVATAR_SECRET` 和 `VIDU_API_KEY` 一个都没配，会拒绝启动；口令和密钥都用足够长的随机字符串，别提交进仓库。
+- 开播台缺 `STUDIO_TOKEN`、或者 `AVATAR_SECRET` 、Vidu 和商汤云端均未配置，会拒绝启动；口令和密钥都用足够长的随机字符串，别提交进仓库。
 - 开播台放公网时挂在 HTTPS 反向代理后面，worker 用 `wss://` 连。
 - 推流地址等于直播间的钥匙，别截图外发，日志里也别打出来。
 - 显卡机上只放 `AVATAR_SECRET`；大模型和 Vidu 的 Key 只放在开播台，网页只拿到看房间用的一次性凭证。

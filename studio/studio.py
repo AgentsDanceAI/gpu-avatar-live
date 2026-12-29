@@ -64,6 +64,11 @@ import wave
 from aiohttp import WSMsgType, web
 from websockets.exceptions import ConnectionClosed
 
+if __package__:
+    from .realita import Realita, credentials
+else:
+    from realita import Realita, credentials
+
 log = logging.getLogger("studio")
 HERE = pathlib.Path(__file__).resolve().parent
 SCENES = ("off", "room", "volcano", "wild", "sea", "falls", "city", "rain", "hearth", "coral", "stage", "aurora")
@@ -878,14 +883,14 @@ class Room:
         self.app, self.image, self.name, self.voice, self.rtmp, self.max_s, self.prompt = app, image, name, voice, rtmp, max_s, prompt
         self.renderer = renderer                                    # gpu = 自建显卡 / vidu = Vidu 云端
         self.engine = ""
-        self.cloud: ViduCloud | None = None
+        self.cloud: ViduCloud | Realita | None = None
         self.lag = LAG_S if renderer == "gpu" else 0.3              # 云端边收边画, 不用等整句
         self.t0 = time.time()                                       # Vidu 时长上限从这里算 (建好会话后重设: 连上才计费)
         songs = sorted(app["s"].songs)
         self.can_sing = bool(songs)
         self.persona = PERSONA.format(name=name, who=who.strip(),
                                       sing=SING_YES.format(songs="".join(f"《{x}》" for x in songs[:60])) if songs else SING_NO,
-                                      act=ACT_VIDU if renderer == "vidu" else ACT_NO)
+                                      act=ACT_VIDU if renderer in ("vidu", "realita") else ACT_NO)
         self.last_active = time.time()                              # 最近一次有人说话 / 她说完: 冷场计时从这里算
         self.mic_end = 0.0                                          # 开麦: 服务端判定你说完的时刻 (量延迟用)
         self.mic_peak, self.mic_n, self.mic_t = 0, 0, 0.0           # 开麦: 每 5 秒在日志里记一次收到多少包、最大音量 (听不见时先看这个)
@@ -935,7 +940,7 @@ class Room:
 
     async def send(self, data) -> None:
         """声音 (bytes) 和指令 ({"type": "flush"} …) 发给出画面的那一方。"""
-        if self.renderer == "vidu":
+        if self.renderer in ("vidu", "realita"):
             if self.cloud is not None:
                 if isinstance(data, (bytes, bytearray)):
                     await self.cloud.feed(bytes(data))
@@ -949,21 +954,36 @@ class Room:
 
     # 开播 / 停播
     async def start(self) -> None:
-        if self.renderer == "vidu":
+        if self.renderer == "realita":
+            self.cloud = Realita()
+            try:
+                await asyncio.wait_for(self.cloud.connect(self.image, self.prompt, self.rtmp), 30)
+                self.t0 = time.time()
+            except (Exception, asyncio.CancelledError) as exc:
+                await self.stop("realita_start_failed")
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                raise web.HTTPBadGateway(text="商汤 Realita 启动失败，请检查授权、额度、并发和形象图") from None
+        elif self.renderer == "vidu":
             await self._start_vidu()
         else:
             await self._start_gpu()
             if self.motion_ok:                          # 显卡机说能做动作 (打过补丁的 S3 / H3): 人设里换成「会做这些动作」
                 self.persona = self.persona.replace(ACT_NO, ACT_YES.format(acts="、".join(a["label"] for a in ACT.values())))
+        if self.closed:
+            raise web.HTTPConflict(text="开播已取消")
         self.brain = Brain(self.voice, self.persona, self._audio, self._text, self._done, self._mic_event)
         try:
             await self.brain.connect()
         except Exception as e:
             await self.stop("brain_failed")
             raise web.HTTPBadGateway(text=f"大模型连不上: {type(e).__name__}") from e
+        if self.closed:
+            await self.brain.close()
+            raise web.HTTPConflict(text="开播已取消")
         self.started = time.time()
         self.tasks = [asyncio.create_task(self._loop()), asyncio.create_task(self._watch())]
-        who = "Vidu 云端" if self.renderer == "vidu" else f"显卡 {self.worker.name if self.worker else ''} {ENGINE_NAMES.get(self.engine, '')}"
+        who = "商汤 Realita 云端" if self.renderer == "realita" else "Vidu 云端" if self.renderer == "vidu" else f"显卡 {self.worker.name if self.worker else ''} {ENGINE_NAMES.get(self.engine, '')}"
         self.note("sys", f"开播 · {self.name} · 嗓子 {self.voice} · {who} · {'直推' if self.rtmp else '只预览'}")
 
     async def _start_gpu(self) -> None:
@@ -1019,7 +1039,7 @@ class Room:
                 raise web.HTTPGatewayTimeout(text="Vidu 没在时限内起好, 已挂断") from e
             raise web.HTTPBadGateway(text=str(e)[:200] if isinstance(e, RuntimeError) else f"连不上 Vidu: {type(e).__name__}") from e
         if self.cloud.ended:
-            await self.stop("vidu_" + self.cloud.ended)
+            await self.stop(self.renderer + "_" + self.cloud.ended)
             raise web.HTTPBadGateway(text="Vidu 会话结束了: " + self.cloud.ended)
 
     async def stop(self, why: str) -> None:
@@ -1034,9 +1054,11 @@ class Room:
         for t in self.tasks:
             if t is not me:
                 t.cancel()
+        if self.renderer == "realita" and self.cloud is not None:
+            await self.cloud.close()
         if self.brain is not None:
             await self.brain.close()
-        if self.cloud is not None:
+        if self.cloud is not None and self.renderer != "realita":
             await self.cloud.close()                 # ⚠️ Vidu 按秒计费: 一定要挂断
         elif self.renderer == "gpu":
             await self.send({"type": "stop", "session": self.sid})
@@ -1048,10 +1070,10 @@ class Room:
     async def _watch(self) -> None:
         while not self.closed:
             await asyncio.sleep(1)
-            if time.time() - (self.t0 if self.renderer == "vidu" else self.started) >= self.max_s:
+            if time.time() - (self.t0 if self.renderer in ("vidu", "realita") else self.started) >= self.max_s:
                 await self.stop("time_up")
             elif self.cloud is not None and self.cloud.ended:
-                await self.stop("vidu_" + self.cloud.ended)
+                await self.stop(self.renderer + "_" + self.cloud.ended)
 
     # 大模型出的声音 → 显卡机
     async def _audio(self, pcm: bytes) -> None:
@@ -1076,7 +1098,7 @@ class Room:
             self.mic_end = 0.0
             log.info("麦克风: 说完到大模型出声 %.2f 秒", gap)
             extra = (f"Vidu 云端 + 转流上一句实测 {self.relay_delay:.1f} 秒" if self.relay_delay else "Vidu 云端约 1.5 秒") \
-                if self.renderer == "vidu" else "显卡约 2 秒"   # 12-18 实测: 说完到观众听到 Vidu (RTC) 2.5~2.6 秒、显卡 2.8 秒
+                if self.renderer == "vidu" else ("商汤云端和播放延迟另计" if self.renderer == "realita" else "显卡约 2 秒")   # 12-18 实测: 说完到观众听到 Vidu (RTC) 2.5~2.6 秒、显卡 2.8 秒
             self.note("sys", f"(你说完 {gap:.1f} 秒后大模型开始回答; 画面上开口还要再加出画的时间, {extra})")
         self.pcm += len(pcm)
         await self.send(pcm)
@@ -1095,7 +1117,7 @@ class Room:
         if k := detect_action(self.txt, own=True):
             self.txt_acted = True                           # 她嘴上答应了就马上做, 不等这句说完
             asyncio.get_running_loop().create_task(self.act(k, auto=True, from_reply=True))
-        elif (self.renderer == "vidu" and self.txt_llm_n == 0
+        elif (self.renderer in ("vidu", "realita") and self.txt_llm_n == 0
               and (re.search(r"[。！？!?]", self.txt[3:]) or len(self.txt) >= 14)):
             self.txt_llm_n, self.txt_llm_at = 1, len(self.txt)  # 首句先查一次; 若未命中, _done 时还会拿整段补查一次
             asyncio.get_running_loop().create_task(self._free_act(self.txt, turn=self.txt_turn))
@@ -1141,7 +1163,7 @@ class Room:
         self.resp_audio = False
         await self.send({"type": "flush", "text": self.txt})
         if self.txt:
-            if (self.renderer == "vidu" and not self.txt_acted and self.txt_llm_n < 2
+            if (self.renderer in ("vidu", "realita") and not self.txt_acted and self.txt_llm_n < 2
                     and len(self.txt) > self.txt_llm_at + 1):
                 self.txt_llm_n, self.txt_llm_at = 2, len(self.txt)
                 asyncio.get_running_loop().create_task(self._free_act(self.txt, turn=self.txt_turn))
@@ -1268,7 +1290,7 @@ class Room:
                 return
             if (k := detect_action(said) or misheard_action(said)):
                 await self.act(k, auto=True)
-            elif self.renderer == "vidu":                    # 表里没有的 (跪下、翻跟头…): 按你的原话提炼, 不等她答应
+            elif self.renderer in ("vidu", "realita"):        # 表里没有的 (跪下、翻跟头…): 按你的原话提炼, 不等她答应
                 asyncio.get_running_loop().create_task(self._free_act(said, ask=True))
 
     async def act(self, key: str = "", text: str = "", auto: bool = False, from_reply: bool = False) -> bool:
@@ -1287,11 +1309,11 @@ class Room:
             if sig in self.recent_acts and now - self.recent_acts[sig] < 6:
                 log.info("动作去重跳过(同动作): %s", sig)
                 return True
-        if self.renderer == "vidu":
+        if self.renderer in ("vidu", "realita"):
             a = ACT.get(key)
             phrase = (a["desc"] if a else text.strip())[:200]
             if not phrase or self.cloud is None or not await self.cloud.action(phrase):
-                log.warning("Vidu 动作未发: key=%s phrase=%s cloud=%s", key or "-", phrase[:40], self.cloud is not None)
+                log.warning("云端动作未发: key=%s phrase=%s cloud=%s", key or "-", phrase[:40], self.cloud is not None)
                 return False
             self.recent_acts[sig] = now
             if not from_reply:
@@ -1485,7 +1507,7 @@ class Room:
             self.queue.put_nowait(item)
         except asyncio.QueueFull:
             return False
-        if self.renderer == "vidu" or self.motion_ok:   # 动作马上发 (Vidu 约 4 秒做出来, 显卡用在下一段), 回话照常排队
+        if self.renderer in ("vidu", "realita") or self.motion_ok:   # 动作马上发 (Vidu 约 4 秒做出来, 显卡用在下一段), 回话照常排队
             k = detect_action(item["text"]) if kind == "comment" else GIFT_ACT.get(item["gift"], "heart") if kind == "gift" else ""
             if k:
                 asyncio.create_task(self.act(k, auto=True))
@@ -1577,7 +1599,7 @@ class Room:
             self.preview = b
 
     def state(self) -> dict:
-        since = self.t0 if self.renderer == "vidu" else self.started
+        since = self.t0 if self.renderer in ("vidu", "realita") else self.started
         return {"on": not self.closed, "name": self.name, "voice": self.voice, "why": self.why, "pushing": bool(self.rtmp),
                 "relay": bool(self.relay_pull),
                 "renderer": self.renderer, "engine": self.engine, "viewer": self.cloud.viewer if self.cloud is not None and not self.closed else {},
@@ -1585,7 +1607,7 @@ class Room:
                 "singing": self.singing, "queued": self.queue.qsize(), "gpu": self.stat, "log": self.log[-40:],
                 "scenes": self.scenes_ok, "scene": self.scene,
                 "music_ok": self.music_ok, "music": self.music, "volume": self.volume,
-                "motion": (self.motion_ok and self.renderer == "gpu") or self.renderer == "vidu", "mic": bool(self.brain and self.brain.mic)}
+                "motion": (self.motion_ok and self.renderer == "gpu") or self.renderer in ("vidu", "realita"), "mic": bool(self.brain and self.brain.mic)}
 
 
 # ── 网页 / 接口 ─────────────────────────────────────────────────────────────
@@ -1645,7 +1667,7 @@ async def state(request: web.Request):
     return web.json_response({"worker": {"online": w is not None, "name": w.name if w else "", "enabled": bool(env("AVATAR_SECRET")),
                                          "engine": w.engine if w else "", "engines": w.engines if w else []},
                               "engine_names": ENGINE_NAMES,
-                              "vidu": bool(vidu_keys()),
+                              "vidu": bool(vidu_keys()), "realita": all(credentials()),
                               "room": r.state() if r is not None else {"on": False},
                               "ingest_key": r.key if r is not None and not r.closed else "",
                               "voices": presets()["voices"] or VOICES, "songs": sorted(app["s"].songs),
@@ -1676,8 +1698,12 @@ async def start(request: web.Request):
     minutes = min(240, max(1, int(str(form.get("minutes") or "30") or 30)))
     max_s = min(minutes * 60, int(env("STUDIO_MAX_SECONDS") or 4 * 3600))
     renderer = str(form.get("renderer") or ("vidu" if vidu_keys() and app["s"].worker is None else "gpu"))
-    if renderer not in ("gpu", "vidu"):
-        raise web.HTTPBadRequest(text="renderer 只能是 gpu 或 vidu")
+    if renderer == "realita":
+        if not all(credentials()):
+            raise web.HTTPServiceUnavailable(text="商汤 Realita 尚未配置")
+        max_s = min(max_s, 900)
+    if renderer not in ("gpu", "vidu", "realita"):
+        raise web.HTTPBadRequest(text="renderer 只能是 gpu、vidu 或 realita")
     room = Room(app, image=image, name=str(form.get("name") or "小主播")[:20], who=str(form.get("who") or "")[:2000],
                 voice=str(form.get("voice") or "Serena")[:40], rtmp=[rtmp] if rtmp else [], max_s=max_s,
                 prompt=str(form.get("prompt") or "")[:2000], renderer=renderer)
@@ -1693,10 +1719,14 @@ async def start(request: web.Request):
         if not re.fullmatch(r"[0-9]{1,3}", volume) or int(volume) > 100:
             raise web.HTTPBadRequest(text="音量应在 0 到 100 之间")
         room.volume = int(volume)
+    if live_room(app):  # Another upload may have completed while awaiting request.post().
+        raise web.HTTPConflict(text="已经在播了")
     app["s"].room = room
     try:
         await room.start()
-    except web.HTTPException:
+    except (Exception, asyncio.CancelledError):
+        if renderer == "realita":
+            await room.stop("realita_failed")
         room.closed = True
         raise
     return web.json_response({"ok": True})
@@ -1948,8 +1978,8 @@ def make_app() -> web.Application:
     for k in ("STUDIO_TOKEN", "REALTIME_API_KEY"):
         if not env(k):
             raise SystemExit(f"要配环境变量 {k} (见 studio.py 开头)")
-    if not env("AVATAR_SECRET") and not vidu_keys():
-        raise SystemExit("AVATAR_SECRET (自建显卡) 和 VIDU_API_KEY (Vidu 云端) 至少配一个")
+    if not env("AVATAR_SECRET") and not vidu_keys() and not all(credentials()):
+        raise SystemExit("请配置自建显卡、Vidu 云端或商汤 Realita 云端中的一种")
     app = web.Application(client_max_size=16 << 20)
     app["s"] = State()
     app.on_shutdown.append(on_shutdown)

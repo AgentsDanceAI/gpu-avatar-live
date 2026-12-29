@@ -221,7 +221,7 @@ STUDIO_TOKEN=web-login-password REALTIME_API_KEY=dashscope-key VIDU_API_KEY=vidu
 STUDIO_MAX_SECONDS=30 python studio/studio.py        # 30 s trial; drop it for real streams
 ```
 
-> `STUDIO_TOKEN` and `REALTIME_API_KEY` are required, plus at least one of `AVATAR_SECRET` (own GPU) or `VIDU_API_KEY` (Vidu cloud); otherwise the studio refuses to start. On the public internet, put it behind an HTTPS reverse proxy (Caddy / Nginx) and have the worker connect with `wss://`.
+> `STUDIO_TOKEN` and `REALTIME_API_KEY` are required, plus at least one of `AVATAR_SECRET` (own GPU) or `VIDU_API_KEY` (Vidu cloud) or the Realita key pair. Otherwise the studio refuses to start. On the public internet, put it behind an HTTPS reverse proxy (Caddy / Nginx) and have the worker connect with `wss://`.
 
 ### 5. Switch to SenseNova-Realita (H3)
 
@@ -296,6 +296,12 @@ The studio previews the selected portrait before streaming. During a GPU session
 
 > **Douyin rules**: virtual-human streams must be driven by a real person in real time and labelled as AI-generated. Turn on "内容由 AI 生成" (AI-generated content) on Douyin when you go live. The studio adds no rules of its own to the persona: put anything you need (such as saying it is an AI streamer when asked) into the persona text.
 
+## SenseTime Realita cloud
+
+Set `REALITA_AK` and `REALITA_SK` alongside `STUDIO_TOKEN` and `REALTIME_API_KEY` on the server. Run `python studio/studio.py` and select 商汤 Realita 云端. The existing local H3 engine remains available under GPU. Only use authorized portraits. The cloud receives the image, appearance and motion prompts and host audio.
+
+Leave the push URL empty for an Agora Web SDK 4.24.0 subscriber preview. With a push URL, monitor the stream at its destination instead. Both modes consume quota. The studio defaults to one minute on selection and caps Realita at 15 minutes per session. Use `STUDIO_MAX_SECONDS` for a shorter limit. Stop explicitly before closing the page. Do not log signed URLs. Run `python -m unittest test_realita` for offline protocol tests.
+
 ## ☁️ Vidu cloud renderer
 
 No GPU, or just want to try it first? The studio can render with Vidu's open-platform real-time avatar component instead. The LLM, chat and gift logic stay in your own studio; Vidu only turns the speech into a talking avatar and pushes it from a platform-managed room straight to your RTMP URL.
@@ -341,8 +347,9 @@ No GPU, or just want to try it first? The studio can render with Vidu's open-pla
 |---|---|---|
 | `STUDIO_TOKEN` | required | Web login password |
 | `REALTIME_API_KEY` | required | DashScope or OpenAI key |
-| `AVATAR_SECRET` | one of the two | Own GPU: secret shared with the GPU box |
-| `VIDU_API_KEY` | one of the two | Vidu cloud: Vidu open-platform API key |
+| `AVATAR_SECRET` | one of three | Own GPU: secret shared with the GPU box |
+| `VIDU_API_KEY` | one of three | Vidu cloud: Vidu open-platform API key |
+| `REALITA_AK` + `REALITA_SK` | one of three | Realita cloud key pair |
 | `VIDU_API_KEYS` | empty | Several Vidu accounts: `name=key,name=key`. Each start checks every account's credit packages and uses the one whose credits expire first among those with at least `VIDU_MIN_CREDITS` (default 45, Vidu's own minimum), so expiring credits get spent first; the session is capped at that account's balance (1 credit/s) and the next start moves on to the next account |
 | `VIDU_API_URL` | `https://api.vidu.cn` | Vidu API base (China site) |
 | `VIDU_MODEL` / `VIDU_RESOLUTION` | `vidu-s3` / `720p` | Model and resolution for Vidu cloud |
@@ -459,7 +466,7 @@ The engine runs in its own process group and is stopped as a group, waiting at m
 
 ## 🛡️ Security
 
-- The studio refuses to start without `STUDIO_TOKEN`, or without at least one of `AVATAR_SECRET` / `VIDU_API_KEY`. Use long random values and keep them out of git.
+- The studio refuses to start without `STUDIO_TOKEN`, or without at least one of `AVATAR_SECRET` / `VIDU_API_KEY` / the Realita key pair. Use long random values and keep them out of git.
 - On the public internet, put the studio behind an HTTPS reverse proxy and have the worker use `wss://`.
 - An RTMP push URL is the key to your live room: do not share screenshots of it or log it.
 - Only `AVATAR_SECRET` lives on the GPU box; LLM and Vidu keys stay on the studio, and the page only receives a one-off token for watching the room.
