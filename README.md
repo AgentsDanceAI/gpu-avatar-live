@@ -1,8 +1,8 @@
 <h1 align="center">gpu-avatar-live</h1>
 
 <p align="center">
-  <b>一张显卡，开一场 24 小时的实时数字人直播</b><br>
-  把 <a href="https://github.com/locraftapp/locavatar">locavatar</a>（Vidu S3 Avatar Mini 和 SenseNova-Realita H3 的单卡 C++/CUDA 实现）接成能直播的服务：大模型说话、接弹幕、谢礼物，显卡实时出画面，直接推流到抖音 / B 站 / 视频号，网页里同步看真画面。
+  <b>实时数字人直播，支持单卡部署和云端 API</b><br>
+  用自己的显卡跑 Vidu S3 Avatar Mini 或 SenseNova-Realita，也可以直接接入 <a href="#商汤-realita-云端">商汤 Realita 云端 API</a> 或 Vidu 云端。开播台支持语音对话、弹幕互动、动作控制和直播推流。
 </p>
 
 <p align="center">
@@ -48,7 +48,7 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 
 | 方案 | 每小时成本（人民币） | 说明 |
 |---|---:|---|
-| 云端实时数字人 API | 108–162 元 | Vidu 国内站公开价，按秒计费 |
+| Vidu 云端实时数字人 API | 108–162 元 | Vidu 国内站公开价，按秒计费 |
 | **单卡自建（本项目）** | **约 8.4 元** | AutoDL 按量租一张 RTX PRO 6000 的价格（2026-12）；自有显卡只花电费 |
 
 <sub>价格以各平台官网为准。自建这边还要另付大模型（Realtime 语音）的调用费。</sub>
@@ -64,17 +64,19 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 - **一份画面，三路输出**：RTMP 推直播平台；分片 MP4 回传网页，用 MediaSource 直接播，比直播画面晚约 1 秒；每秒 4 张 JPEG 预览给不支持 MediaSource 的浏览器兜底。
 - **换场不卡死**：引擎在独立的进程组里跑，停播时连子进程一起结束；收尾的每一步都有超时，开播、停播不会堵住消息接收。
 - **自带开播台**：大模型直接出声音，能接弹幕、谢礼物、点歌、没人说话时自己找话；附带读抖音公屏的浏览器脚本。
-- **没有显卡也能播**：开播台可以改用 Vidu 云端（实时交互数字人组件版）出画面，平台托管的房间直推抖音。按秒计费，所以停播、到点、进程退出都会先挂断。
+- **没有显卡也能播**。选择[商汤 Realita 云端 API](#商汤-realita-云端)或 [Vidu 云端](#️-接入-vidu-云端)，无需下载模型或运行 GPU worker。
 - **合规角标**：画面右下角默认带「AI 生成 · Powered by Vidu S3」，用 H3 时自动换成「AI 生成 · Powered by MiniMax H3」。
 
 ## 📰 最新动态
+
+- **2026-12-28** 新增[商汤 Realita 云端 API](#商汤-realita-云端)。支持语音打断和动作控制。留空推流地址可在网页预览，填写地址后由商汤直接推流到直播平台。
 
 - **2026-12-18** **RTX 5090 实测跑通直播；改正下载命令**：默认 384×576 在 5090（NVFP4）上直播实测是实时的 1.7–1.9 倍；原先的 `--exclude "*_int4.safetensors"` 会把文本编码器一起排除，引擎还会检查 INT4/INT8 两个大文件在不在，见「下载模型」。
 - **2026-12-17** **大尺寸底图不再卡**：worker 按底图尺寸估引擎速度，S3 开播后改按实测速度切段（底图 480×800 在 RTX 5090 上只比实时快 1.12 倍，原先按 384×576 的 1.8 倍算，说话时画面会停住）；推流码率随画面大小放大；开播台可用 `STUDIO_SIZE` 设底图尺寸。
 - **2026-12-17** **H3 真卡跑通直播**：RTX PRO 6000、768×1152，推流 24 fps 0 停帧 0 丢帧，开播到能说话 18–26 秒，第一包声音到开口约 4.5 秒；H3 改成「引擎空了再取」切段，25 秒长句按 1 倍实时送进来多停约 1.5 秒（等声音时淡回待机，不定格）。注意：直播时要先攒约 2.5 秒声音再交给 H3，开口反而比 S3（约 2.75 秒）慢。
 - **2026-12-17** **开播台换动作（实验性）**：用 H3 出画面时，开播台多了一排动作按钮和自定义动作；正在说话就用在下一句上，没说话就单独画一段 3 秒的。实测截帧里动作还不明显。
 - **2026-12-17** **支持 SenseNova-Realita（H3）**：`LOCAVATAR_ENGINE=h3` 换成 H3 出画面，RTX PRO 6000 上 768×1152 实测 35 fps、首帧约 1.5 秒，详见 [换成 SenseNova-Realita（H3）](#5-换成-sensenova-realitah3)。
-- **2026-12-15** **开播台接入 Vidu 云端**：「谁出画面」可以选 Vidu 实时交互数字人组件版，没有显卡也能开播，详见 [接入 Vidu 云端](#️-接入-vidu-云端)。
+- **2026-12-15** **开播台接入 Vidu 云端**：「出画方式」可以选 Vidu 实时交互数字人组件版，没有显卡也能开播，详见 [接入 Vidu 云端](#️-接入-vidu-云端)。
 - **2026-12-14** 🎉 **首次开源**：显卡机推流程序 `worker.py`、命令行示例 `demo_server.py`、网页开播台 `studio/`。同一天合进两项改进：句中切段防卡顿；换场时引擎卡死的问题。
 
 ## 📊 实测
@@ -127,6 +129,8 @@ gpu-avatar-live 补的就是这一层，外加一个能直接开播的网页开�
 </p>
 
 ## 🚀 快速开始
+
+已有商汤密钥？直接看[商汤 Realita 云端 API 接入步骤](#商汤-realita-云端)。使用 [Vidu 云端](#️-接入-vidu-云端)也可以跳过下面的显卡配置和模型下载。
 
 ### 0. 准备
 
@@ -218,7 +222,7 @@ LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
 
 两台开播台共用一张显卡时，给同一个 worker 额外设置 `AVATAR_SECONDARY_URL=wss://第二台域名/worker`。两台须使用同一个 `AVATAR_SECRET`，只填写可信且指向不同开播台的地址。两条连接独立重连，先开播的一方占用显卡，另一方会收到占用提示。停播清理完成后可重新申请，未成功的请求不会排队自动开播。只配原来的地址时保留单台换场行为。
 
-没有显卡机的话，开播台可以直接用 Vidu 云端出画面（见 [接入 Vidu 云端](#️-接入-vidu-云端)）：
+云端模式可以用[商汤 Realita](#商汤-realita-云端)或 [Vidu](#️-接入-vidu-云端)。下面以 Vidu 为例。
 
 ```bash
 STUDIO_TOKEN=网页登录口令 REALTIME_API_KEY=百炼的 Key VIDU_API_KEY=Vidu 开放平台的 Key \
@@ -285,14 +289,14 @@ export LOCAVATAR_H3_MODELS="$LOCAVATAR_SRC/models/h3-realtime"
 
 `studio/` 是一个 Python 单文件服务加两个静态页面，开播用到的环节都在里面：
 
-- **出画方式**：自建显卡（worker.py）或 Vidu 云端，二选一。配了哪个就能选哪个。
+- **出画方式**。选择「自建显卡」「商汤 Realita 云端」或「Vidu 云端」。在自己的机器上跑 SenseNova-Realita 时，先选「自建显卡」，再选模型。
 - **开播**：上传形象图，写名字和人设，选嗓子，填抖音推流地址，不填就只在网页里看，再点「开播」。每场最长 4 小时。
 - **大模型**：用 OpenAI Realtime 协议的语音模型直接出 24 kHz 的声音，不用另外接 TTS。默认接阿里百炼的 Qwen-Omni-Realtime；要接 OpenAI，设 `REALTIME_URL` 和 `REALTIME_OPENAI=1`。
 - **弹幕和礼物**：弹幕攒 1 秒一起回，一次最多回最近 4 条；收到礼物马上道谢；配了 `SONGS_DIR` 时发「点歌 歌名」会唱同名的歌（没配歌她不会提点歌）；30 秒没人说话，她会自己找话聊。
 - **开麦对话**：点「开麦跟她说话」，浏览器麦克风直接送给大模型。停顿 0.5 秒算说完，她马上接话；她说话时你一开口她就停。实测（Vidu 云端）说完到大模型出声 0.74 秒。戴耳机，不然她会听到自己的声音。
 - **照着说**：你输入一句话，她原样念出来。
 - **换动作**：Vidu 云端按文字做（平台约 4 秒做出来），弹幕和你说的话里有「举右手、挥手、比心、点头……」也会自动做；显卡机跑 S3 时要给 locavatar 改一处（`--live-worker` 开播时多编码几条动作提示词、每段请求按 `action` 下标选；worker 读环境变量 `LOCAVATAR_LIVE_ACTIONS` 时就会用上，二进制里没有这个名字就当没有动作），实测举手、大爱心、比心、点赞、飞吻、敬礼等大的手臂动作都做得出来，胸前的小手势要写成「举到脸旁」这种大动作才出得来；H3（实验性：实测截帧里动作还不明显）。H3 的用法：挥手、比心、作揖感谢、点头、开心笑、惊讶、思考、点赞，或者自己写一句（英文更准）。她正在说话，动作用在下一句上；没在说话，就单独做一个约 3 秒的动作再回到待机。开场打招呼自动挥手，谢礼物自动比心。
-- **网页直接看**：中间播的就是推出去的画面，24 fps，带声音，比推流晚约 1 秒。点「只留画面」，可以让直播伴侣抓这个窗口。选 Vidu 云端时，网页进平台托管的 RTC 房间看。
+- **网页预览**。自建显卡可以边推流边预览，Vidu 云端通过托管的 RTC 房间预览。商汤云端每场只能选一种输出，填写推流地址后请在收流端查看。
 - **读抖音公屏**：开播用的电脑上，Chrome 装 Tampermonkey 和 `studio/gongping_reader.user.js`（开播台页面上有安装链接）。打开自己的抖音直播间网页，在脚本菜单里点「填上报地址」，粘贴开播台给的地址就行。脚本只读页面上已经显示出来的公屏，不调抖音接口，不抓包，也不登录任何账号。
 
 > **抖音规范**：虚拟人直播需要真人实时驱动，还要标注 AI 生成。开播时请在抖音那边打开「内容由 AI 生成」。开播台不往人设里加任何规矩，需要的（比如被问到就说自己是 AI 虚拟主播）自己写进人设。
@@ -310,7 +314,7 @@ export LOCAVATAR_H3_MODELS="$LOCAVATAR_SRC/models/h3-realtime"
 - 新增的 Mixkit 场景包括[海边日落](https://mixkit.co/free-stock-video/sunset-from-a-peaceful-beach-44496/)、[山间瀑布](https://mixkit.co/free-stock-video/waterfall-landscape-572/)、[都市夜景](https://mixkit.co/free-stock-video/city-seen-from-the-heights-at-night-5011/)、[雨天窗景](https://mixkit.co/free-stock-video/window-on-a-rainy-day-2846/)、[暖冬壁炉](https://mixkit.co/free-stock-video/a-fireplace-lit-at-christmas-time-2707/)、[珊瑚海底](https://mixkit.co/free-stock-video/multicolored-coral-shot-with-fish-projections-4020/)。舞台和极光为程序生成。每个场景使用同名的 JPG 和 MP4，视频规格为 576×864 或 384×576、24 fps、288 帧。选择时先显示静帧，再异步加载视频，最多缓存最近 3 段循环。替换视频后需重启 worker。
 - `volcano.jpg` 和 `wild.jpg` 是解码失败时回退用的 [火山](https://unsplash.com/photos/a-volcano-erupts-lava-as-it-erupts-into-the-night-sky-cZvdFHd2mVQ) 和 [山林](https://unsplash.com/photos/lush-green-valley-with-pine-trees-and-mountains-FIOGKSi6lgA) 竖版照片。网页缩略图放在 `studio/static/`。
 
-首次开播会多花几秒预热模型。缺少模型或加载失败时，继续使用原画，开播后隐藏切换控件。Vidu 云端模式不提供此功能。
+首次开播会多花几秒预热模型。缺少模型或加载失败时，继续使用原画，开播后隐藏切换控件。此功能仅支持自建显卡。
 
 场景图、缩略图和音视频请自行准备。桌前形象的 ID 可用 `-desk` 结尾。可选的 `models/scenes/desk.json` 用 300×450 参考图坐标标记桌沿高度和需要保护的区域，例如 `{"edges":{"host":370},"interiors":{"host":[[110,100],[190,100],[210,360],[90,360]]}}` 对应 `host-desk`。
 
@@ -324,11 +328,32 @@ export LOCAVATAR_H3_MODELS="$LOCAVATAR_SRC/models/h3-realtime"
 
 ## 商汤 Realita 云端
 
-在服务端配置 `STUDIO_TOKEN`、`REALTIME_API_KEY` 和商汤提供的 `REALITA_AK`、`REALITA_SK`，再执行 `python studio/studio.py`。使用 [Realita 云服务](https://www.sensetime.com/cn/products/realita) 时可以不启动 GPU worker。本地 H3 仍从「自建显卡」中选择。
+使用[商汤 Realita 云端 API](https://www.sensetime.com/cn/products/realita)时，只需要运行开播台。无需安装 CUDA、下载模型或启动 `worker.py`。如果要在本机跑模型，请看[单卡部署 SenseNova-Realita](#5-换成-sensenova-realitah3)。
 
-1. 在「出画方式」选择「商汤 Realita 云端」，使用有权上传的照片。外观描述、动作、照片及主播的 24 kHz 单声道音频会发给商汤。账号密钥留在服务端，勿将带 JWT 的连接地址写入日志。
-2. 留空推流地址可在浏览器预览。页面通过 HTTPS 加载声网 Web SDK 4.24.0，以观众身份订阅数字人。填写推流地址后由商汤直推到该地址，请在接收端检查画面。两种输出每场选一种。
-3. 预览也消耗额度。首次选择默认 1 分钟，开播台上限 15 分钟，可用 `STUDIO_MAX_SECONDS` 进一步缩短。关标签页不会停播，请点击「停播」。失败时不自动转到其他付费云服务。
+使用 Python 3.10 或更高版本，在 Bash 中运行下面的命令，按提示依次输入自定的网页登录口令、实时语音模型的 API Key，以及商汤的 AK 和 SK。输入时不会显示字符。已有项目和 Python 环境可从 `for key` 开始。
+
+```bash
+git clone https://github.com/AgentsDanceAI/gpu-avatar-live.git
+cd gpu-avatar-live
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt 'websockets>=14'
+
+for key in STUDIO_TOKEN REALTIME_API_KEY REALITA_AK REALITA_SK; do
+  read -rsp "$key: " value </dev/tty
+  echo
+  export "$key=$value"
+done
+unset value
+HOST=127.0.0.1 STUDIO_MAX_SECONDS=30 python studio/studio.py
+```
+
+打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，用刚才设置的口令登录。示例限制每场最多 30 秒，预览也会消耗额度。
+
+1. 在「出画方式」选择「商汤 Realita 云端」，上传已获授权的照片。外观描述、动作、照片及主播的 24 kHz 单声道音频会发给商汤。账号密钥留在服务端，勿将带 JWT 的连接地址写入日志。
+2. **网页预览**。留空推流地址，点击「开播」。浏览器通过声网 Web SDK 4.24.0 订阅音视频。开麦对话时可以打断主播，也可以点击「比心」测试动作。
+3. **直接推流**。先停播，填入直播平台的 RTMP 或 RTMPS 地址再开播。商汤会直接推流到目标地址，网页不再订阅画面。请在收流端检查声音和画面。
+4. **结束测试**。点击「停播」，关闭标签页不会停播。移除示例中的 `STUDIO_MAX_SECONDS=30` 后，首次选择商汤云端默认 1 分钟，单场最多 15 分钟。连接失败不会自动切到其他付费服务。
 
 运行 `python -m unittest test_realita` 可在本地模拟预览、直推、动作、打断和停播，无需账号。测试不能代替实际验收。
 
@@ -337,7 +362,7 @@ export LOCAVATAR_H3_MODELS="$LOCAVATAR_SRC/models/h3-realtime"
 没有显卡、或者想先试效果的话，开播台可以直接用 Vidu 开放平台的「实时交互数字人组件版」出画面。大模型、弹幕、礼物这些逻辑还在你自己的开播台里，Vidu 只负责把声音渲成会动嘴的人，再从平台托管的房间直推抖音。
 
 1. 在 [Vidu 开放平台](https://platform.vidu.cn) 创建 API Key，设成环境变量 `VIDU_API_KEY`；
-2. 开播台网页「谁出画面」选「Vidu 云端」，其余照常；
+2. 开播台网页「出画方式」选「Vidu 云端」，其余照常；
 3. 开播后，网页用阿里云 RTC 的网页 SDK 进平台托管的房间看画面，只收不发。
 
 | 做什么 | 接口 |
@@ -413,6 +438,7 @@ export LOCAVATAR_H3_MODELS="$LOCAVATAR_SRC/models/h3-realtime"
 
 - **worker.py** 只认一套很小的协议（见下）：收形象图和 PCM，回分片 MP4、预览和状态。它不关心声音是谁生成的，也不关心画面是哪个模型出的：S3 的 `vidu_generate --live-worker` 和 H3 的 `h3_live_worker.py` 在标准输入输出上说的是同一套话。
 - **studio.py** 是这套协议的一种用法：大模型负责说什么，它负责把声音喂给显卡机、把画面转给网页。接自己的服务端时，照 `demo_server.py`（约 130 行）写一份就行。
+- **商汤云端**由 [studio/realita.py](studio/realita.py) 通过 WebSocket 发送音频和动作。配置会话时，网页预览用 `managed_webrtc`，直接推流用 `rtmps_urls`。
 - **Vidu 云端**走同一套「声音进、画面出」的思路：开播台把同一份 24k PCM 交给 Vidu 组件版，画面由平台渲染、推流。
 - **大模型的 Key 只放在开播台**。显卡机上只有一个报到密钥，租来的机器上不放任何别的 Key。
 
@@ -499,7 +525,7 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 - 开播台缺 `STUDIO_TOKEN`、或者 `AVATAR_SECRET` 、Vidu 和商汤云端均未配置，会拒绝启动；口令和密钥都用足够长的随机字符串，别提交进仓库。
 - 开播台放公网时挂在 HTTPS 反向代理后面，worker 用 `wss://` 连。
 - 推流地址等于直播间的钥匙，别截图外发，日志里也别打出来。
-- 显卡机上只放 `AVATAR_SECRET`；大模型和 Vidu 的 Key 只放在开播台，网页只拿到看房间用的一次性凭证。
+- 显卡机上只放 `AVATAR_SECRET`；大模型、商汤和 Vidu 的密钥只放在开播台，网页只拿到看房间用的一次性凭证。
 - 读公屏脚本只读页面上已经显示出来的内容，不调抖音接口，也不碰账号。
 
 ## ⚖️ 许可与合规

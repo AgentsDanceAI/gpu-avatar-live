@@ -1,8 +1,8 @@
 <h1 align="center">gpu-avatar-live</h1>
 
 <p align="center">
-  <b>Run a 24/7 real-time digital-human live stream on a single GPU</b><br>
-  Turns <a href="https://github.com/locraftapp/locavatar">locavatar</a> (single-GPU C++/CUDA implementations of Vidu S3 Avatar Mini and SenseNova-Realita H3) into a live-streaming service: an LLM talks, answers chat and thanks gifts; the GPU renders the avatar in real time, pushes RTMP to your live platform, and streams the same picture back to a web page.
+  <b>Live avatars on a single GPU or via cloud APIs</b><br>
+  Run Vidu S3 Avatar Mini or SenseNova-Realita locally, or connect to the <a href="#sensetime-realita-cloud">SenseTime Realita cloud API</a> or Vidu cloud. The studio supports voice conversations, chat, gestures and streaming.
 </p>
 
 <p align="center">
@@ -48,7 +48,7 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 
 | Option | Cost per hour (CNY) | Notes |
 |---|---:|---|
-| Cloud real-time avatar API | 108–162 | Vidu China-site public prices, billed per second |
+| Vidu cloud real-time avatar API | 108–162 | Vidu China-site public prices, billed per second |
 | **Self-hosted single GPU (this repo)** | **≈ 8.4** | Pay-as-you-go RTX PRO 6000 on AutoDL (Dec 2026); only electricity on your own card |
 
 <sub>Check each provider for current prices. Self-hosting also pays for the LLM (realtime voice) separately.</sub>
@@ -64,10 +64,12 @@ gpu-avatar-live is that layer, plus a web studio you can go live from.
 - **One picture, three outputs.** RTMP to the platform; fragmented MP4 back to the web page, played with MediaSource about 1 s behind the stream; 4 JPEG previews per second as a fallback for browsers without MediaSource.
 - **Switching sessions never hangs.** The engine runs in its own process group and is stopped as a group; every teardown step has a timeout, and start/stop never block message handling.
 - **Web studio included.** The LLM speaks directly, answers chat, thanks gifts, sings requested songs and makes small talk when the room is quiet; a userscript reads Douyin's live chat.
-- **No GPU needed, if you prefer.** The studio can render with Vidu's cloud real-time avatar component instead; the managed room pushes straight to Douyin. It is billed per second, so stop, time limit and process exit all hang up first.
+- **Cloud rendering**. Use the [SenseTime Realita cloud API](#sensetime-realita-cloud) or [Vidu cloud](#️-vidu-cloud-renderer) without downloading weights or running a GPU worker.
 - **Compliance badge.** The pushed picture carries "AI 生成 · Powered by Vidu S3" in the bottom-right corner by default, or "AI 生成 · Powered by MiniMax H3" with H3.
 
 ## 📰 News
+
+- **2026-12-28** Added the [SenseTime Realita cloud API](#sensetime-realita-cloud) with speech interruption and motion controls. Leave the push URL blank to preview in the browser, or supply a URL for direct streaming.
 
 - **2026-12-18** **Live on an RTX 5090; download command fixed**: the default 384×576 measured 1.7–1.9× real time live on an RTX 5090 (NVFP4). The old `--exclude "*_int4.safetensors"` also dropped the text encoder, and the engine checks that the two big INT4/INT8 files exist; see "Download the weights".
 - **2026-12-17** **Large base sizes no longer stall**: the worker estimates engine speed from the base size and, for S3, cuts speech by the speed it measures once live (a 480×800 base is only 1.12× real time on an RTX 5090; the old fixed 1.8× from 384×576 froze the picture mid-speech). The push bitrate scales with frame size, and the studio takes `STUDIO_SIZE`.
@@ -127,6 +129,8 @@ At the same 768×1152, Vidu S3 runs at about 49 fps and H3 at about 35 fps. Firs
 </p>
 
 ## 🚀 Quick start
+
+Using the [SenseTime Realita cloud API](#sensetime-realita-cloud) or [Vidu cloud](#️-vidu-cloud-renderer)? Skip GPU setup and model downloads.
 
 ### 0. Requirements
 
@@ -214,7 +218,7 @@ LOCAVATAR_BIN=… LOCAVATAR_MODELS=… python worker.py
 
 Open the studio, log in, upload a portrait and press "开播" (Go live). The GPU box needs about 13 s to start the engine, then the avatar greets the room.
 
-No GPU box? The studio can render with Vidu cloud instead (see [Vidu cloud renderer](#️-vidu-cloud-renderer)):
+Cloud options include [SenseTime Realita](#sensetime-realita-cloud) and [Vidu](#️-vidu-cloud-renderer). This example uses Vidu.
 
 ```bash
 STUDIO_TOKEN=web-login-password REALTIME_API_KEY=dashscope-key VIDU_API_KEY=vidu-open-platform-key \
@@ -284,30 +288,55 @@ The studio previews the selected portrait before streaming. During a GPU session
 
 `studio/` is a single-file Python server plus two static pages. It covers everything a stream needs:
 
-- **Renderer**: your own GPU (worker.py) or Vidu cloud; whichever is configured can be chosen.
+- **Renderer**. Choose your own GPU, SenseTime Realita cloud or Vidu cloud. For local SenseNova-Realita, choose your GPU first, then select the model.
 - **Go live**: upload a portrait, set a name and persona, pick a voice, optionally paste the platform's RTMP URL (leave it empty to watch only in the browser), and start. Each session runs at most 4 hours.
 - **LLM**: any OpenAI Realtime-protocol voice model, producing 24 kHz speech directly, so no separate TTS is needed. Defaults to Alibaba DashScope Qwen-Omni-Realtime; for OpenAI set `REALTIME_URL` and `REALTIME_OPENAI=1`.
 - **Chat and gifts**: chat is batched for 1 s, and the avatar answers up to the 4 latest messages; gifts are thanked immediately; with `SONGS_DIR` set, "点歌 <title>" plays the matching song (without songs she never mentions requests); after 30 s of silence the avatar starts small talk.
 - **Talk over the mic**: "开麦跟她说话" streams the browser microphone straight to the model. A 0.5 s pause ends your turn and she answers right away; speaking while she talks interrupts her. Measured with Vidu cloud: 0.74 s from the end of your speech to her first audio. Use headphones so she does not hear herself.
 - **Say this**: type a line and the avatar reads it out verbatim.
 - **Actions**: Vidu cloud performs a text-described gesture (about 4 s later), also triggered automatically when chat or your speech asks for one (raise the right hand, wave, heart, nod…); on your own GPU with S3 after a small locavatar change (`--live-worker` encodes a few extra action prompts at start and picks one per request by an `action` index; the worker uses it when the binary knows `LOCAVATAR_LIVE_ACTIONS`, otherwise there are no actions). Measured: big arm movements (raise a hand, big heart, heart by the cheek, thumbs-up, blown kiss, salute) come through; small gestures in front of the chest only work when described as larger movements. With H3 (experimental, gestures were not clearly visible in our test frames): wave, heart, thank, nod, laugh, surprise, think, thumbs-up, or your own sentence (English works best). While she talks, the action applies to the next sentence; otherwise she performs it in a clip of about 3 s and returns to idle. She waves when greeting and makes a heart when thanking gifts.
-- **Live view**: the right-hand player shows exactly what is being pushed, 24 fps with audio, about 1 s behind. "只留画面" (clean view) hides everything else so streaming software can capture the window. With Vidu cloud, the page watches the platform-managed RTC room.
+- **Live view**. The GPU worker can stream and preview simultaneously. Vidu uses a managed RTC room. Realita cloud supports one output per session. Monitor direct streams at the destination.
 - **Douyin chat reader**: on the streaming computer, install Tampermonkey in Chrome and then `studio/gongping_reader.user.js` (the studio page links to it). Open your Douyin live-room page, choose "填上报地址" (set ingest URL) in the script menu and paste the URL the studio shows. The script only reads chat already rendered on the page: no Douyin API calls, no traffic capture, no login.
 
 > **Douyin rules**: virtual-human streams must be driven by a real person in real time and labelled as AI-generated. Turn on "内容由 AI 生成" (AI-generated content) on Douyin when you go live. The studio adds no rules of its own to the persona: put anything you need (such as saying it is an AI streamer when asked) into the persona text.
 
 ## SenseTime Realita cloud
 
-Set `REALITA_AK` and `REALITA_SK` alongside `STUDIO_TOKEN` and `REALTIME_API_KEY` on the server. Run `python studio/studio.py` and select 商汤 Realita 云端. The existing local H3 engine remains available under GPU. Only use authorized portraits. The cloud receives the image, appearance and motion prompts and host audio.
+The [SenseTime Realita cloud API](https://www.sensetime.com/cn/products/realita) only needs the studio. Skip CUDA, model downloads and `worker.py`. For local inference, see [SenseNova-Realita on a single GPU](#5-switch-to-sensenova-realita-h3).
 
-Leave the push URL empty for an Agora Web SDK 4.24.0 subscriber preview. With a push URL, monitor the stream at its destination instead. Both modes consume quota. The studio defaults to one minute on selection and caps Realita at 15 minutes per session. Use `STUDIO_MAX_SECONDS` for a shorter limit. Stop explicitly before closing the page. Do not log signed URLs. Run `python -m unittest test_realita` for offline protocol tests.
+Use Python 3.10 or newer and run these commands in Bash. Enter a new studio password, the realtime speech API key, then the SenseTime AK and SK. Input is hidden. With the repo and Python environment ready, start at `for key`.
+
+```bash
+git clone https://github.com/AgentsDanceAI/gpu-avatar-live.git
+cd gpu-avatar-live
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt 'websockets>=14'
+
+for key in STUDIO_TOKEN REALTIME_API_KEY REALITA_AK REALITA_SK; do
+  read -rsp "$key: " value </dev/tty
+  echo
+  export "$key=$value"
+done
+unset value
+HOST=127.0.0.1 STUDIO_MAX_SECONDS=30 python studio/studio.py
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and sign in with the password you chose. This example caps sessions at 30 seconds. Previews consume quota too.
+
+1. Select **商汤 Realita 云端** under **出画方式**. Upload an authorized portrait. SenseTime receives the image, appearance and motion prompts and 24 kHz mono host audio. Keep keys on the server and signed URLs out of logs.
+2. **Preview**. Leave the push URL blank and click 开播. The browser subscribes via Agora Web SDK 4.24.0. Interrupt the host with your mic or try the heart gesture.
+3. **Direct streaming**. Stop the preview, enter an RTMP or RTMPS URL and start again. SenseTime pushes directly to that destination. Monitor audio and video there.
+4. **Stop**. Click 停播 before closing the tab. Without the 30-second override, the initial selection defaults to one minute and sessions are capped at 15 minutes. A failure never switches to another paid provider automatically.
+
+Run `python -m unittest test_realita` to test the protocol offline without an account.
 
 ## ☁️ Vidu cloud renderer
 
 No GPU, or just want to try it first? The studio can render with Vidu's open-platform real-time avatar component instead. The LLM, chat and gift logic stay in your own studio; Vidu only turns the speech into a talking avatar and pushes it from a platform-managed room straight to your RTMP URL.
 
 1. Create an API key on the [Vidu open platform](https://platform.vidu.cn) and set it as `VIDU_API_KEY`;
-2. In the studio, choose "Vidu 云端" (Vidu cloud) under "谁出画面" (renderer); everything else works the same;
+2. In the studio, choose "Vidu 云端" (Vidu cloud) under "出画方式" (renderer); everything else works the same;
 3. Once live, the page joins the managed room with Alibaba Cloud's RTC web SDK, receive-only.
 
 | What | API |
@@ -383,6 +412,7 @@ No GPU, or just want to try it first? The studio can render with Vidu's open-pla
 
 - **worker.py** speaks one small protocol (below): it takes a portrait and PCM, and returns fragmented MP4, previews and stats. It does not care who produced the speech.
 - **studio.py** is one way to use that protocol: the LLM decides what to say; the studio feeds the audio to the GPU box and relays the picture to the browser. To plug in your own backend, follow `demo_server.py` (about 130 lines).
+- **Realita cloud** sends audio and gestures over WebSocket via [studio/realita.py](studio/realita.py). The studio selects `managed_webrtc` for preview or `rtmps_urls` for direct streaming.
 - **Vidu cloud** follows the same speech-in, picture-out idea: the studio hands the same 24k PCM to Vidu's component, which renders and pushes.
 - **LLM keys stay on the studio.** The GPU box only holds the shared secret, so no other key ever lands on a rented machine.
 
@@ -469,7 +499,7 @@ The engine runs in its own process group and is stopped as a group, waiting at m
 - The studio refuses to start without `STUDIO_TOKEN`, or without at least one of `AVATAR_SECRET` / `VIDU_API_KEY` / the Realita key pair. Use long random values and keep them out of git.
 - On the public internet, put the studio behind an HTTPS reverse proxy and have the worker use `wss://`.
 - An RTMP push URL is the key to your live room: do not share screenshots of it or log it.
-- Only `AVATAR_SECRET` lives on the GPU box; LLM and Vidu keys stay on the studio, and the page only receives a one-off token for watching the room.
+- Only `AVATAR_SECRET` lives on the GPU box; LLM, SenseTime and Vidu keys stay on the studio, and the page only receives a one-off token for watching the room.
 - The chat-reader userscript only reads what the page already shows. It makes no Douyin API calls and never touches the account.
 
 ## ⚖️ Licenses & compliance
