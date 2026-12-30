@@ -2,17 +2,21 @@
 
 <p align="center">
   <b>Live avatars on a single GPU or via cloud APIs</b><br>
-  Run Vidu S3 Avatar Mini or SenseNova-Realita locally, or connect to the <a href="#sensetime-realita-cloud">SenseTime Realita cloud API</a> or Vidu cloud. The studio supports voice conversations, chat, gestures and streaming.
+  Go live with one photo, real-time voice conversations, audience chat, gesture controls and RTMP streaming.<br>
+  Run Vidu S3 Avatar Mini or SenseTime SenseNova-Realita on your GPU, or use the <a href="#sensetime-realita-cloud">SenseTime Realita cloud API</a> or Vidu cloud.
 </p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · <b>English</b>
+  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://dshcloud.online/blog/">Official engineering blog (in Chinese)</a>
 </p>
+
+- [**Single RTX 5090 benchmark**](https://dshcloud.online/blog/rtx-5090-vidu-vs-realita.html) — Given the same photo and 10 seconds of speech, Vidu S3 rendered the full clip in **5.09 s** and SenseTime Realita in **9.56 s**. These are median render times across three runs after warm-up.
+- [**Voice barge-in with Qwen Omni**](https://dshcloud.online/blog/omni-interrupt.html) — You can interrupt the avatar mid-sentence. When Qwen sends `speech_started`, the studio cancels the reply and clears queued audio without waiting for a transcript.
 
 <p align="center">
   <a href="#-quick-start"><img src="https://img.shields.io/badge/Quick_start-run_it-06B6D4?style=for-the-badge" alt="Quick start"></a>
   <a href="#-why"><img src="https://img.shields.io/badge/Read-why-F59E0B?style=for-the-badge" alt="Why"></a>
-  <a href="#-benchmarks"><img src="https://img.shields.io/badge/Benchmark-45_fps-8B5CF6?style=for-the-badge" alt="45 fps"></a>
+  <a href="#-benchmarks"><img src="https://img.shields.io/badge/RTX_PRO_6000-45_fps-8B5CF6?style=for-the-badge" alt="45 fps on RTX PRO 6000"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT"></a>
 </p>
 

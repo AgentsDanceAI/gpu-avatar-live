@@ -2,17 +2,21 @@
 
 <p align="center">
   <b>实时数字人直播，支持单卡部署和云端 API</b><br>
-  用自己的显卡跑 Vidu S3 Avatar Mini 或 SenseNova-Realita，也可以直接接入 <a href="#商汤-realita-云端">商汤 Realita 云端 API</a> 或 Vidu 云端。开播台支持语音对话、弹幕互动、动作控制和直播推流。
+  用一张照片开播，支持实时语音对话、弹幕互动、动作控制和 RTMP 推流。<br>
+  本地可运行 Vidu S3 Avatar Mini 或商汤 SenseNova-Realita，也可接入 <a href="#商汤-realita-云端">商汤 Realita 云端 API</a> 或 Vidu 云端。
 </p>
 
 <p align="center">
-  <b>简体中文</b> · <a href="README.en.md">English</a>
+  <b>简体中文</b> · <a href="README.en.md">English</a> · <a href="https://dshcloud.online/blog/">官网技术博客</a>
 </p>
+
+- [**RTX 5090 单卡实测**](https://dshcloud.online/blog/rtx-5090-vidu-vs-realita.html)　用同一张照片和 10 秒语音生成整段视频，Vidu S3 用了 **5.09 秒**，商汤 Realita 用了 **9.56 秒**。只计渲染耗时，取预热后三次的中位数。
+- [**千问 Omni 语音打断**](https://dshcloud.online/blog/omni-interrupt.html)　开麦对话时，直接插话就能打断数字人。开播台收到 `speech_started` 就取消当前回复并清空暂存音频，无需等待转写。
 
 <p align="center">
   <a href="#-快速开始"><img src="https://img.shields.io/badge/快速开始-跑起来-06B6D4?style=for-the-badge" alt="快速开始"></a>
   <a href="#-为什么做这个"><img src="https://img.shields.io/badge/先看-背景-F59E0B?style=for-the-badge" alt="先看背景"></a>
-  <a href="#-实测"><img src="https://img.shields.io/badge/实测-45_fps-8B5CF6?style=for-the-badge" alt="实测 45 fps"></a>
+  <a href="#-实测"><img src="https://img.shields.io/badge/RTX_PRO_6000-45_fps-8B5CF6?style=for-the-badge" alt="RTX PRO 6000 实测 45 fps"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT"></a>
 </p>
 
