@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://dshcloud.online/blog/">Official engineering blog (in Chinese)</a>
+  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://dshcloud.online/blog/">Official engineering blog (in Chinese)</a> · <a href="#wechat-group">WeChat group</a>
 </p>
 
 - [**Single RTX 5090 benchmark**](https://dshcloud.online/blog/rtx-5090-vidu-vs-realita.html) — Given the same photo and 10 seconds of speech, Vidu S3 rendered the full clip in **5.09 s** and SenseTime Realita in **9.56 s**. These are median render times across three runs after warm-up.
@@ -525,9 +525,17 @@ This project is not affiliated with or endorsed by Vidu / ShengShu Technology, S
 
 ## 💬 Community
 
+### WeChat group
+
+Scan with WeChat to join the Chinese-language group for discussions about GPUs, model deployment, lip sync and streaming latency.
+
+<img src="img/wechat-group.png" width="220" alt="Scan with WeChat to join the gpu-avatar-live group">
+
+### Other ways to get in touch
+
 - Bugs and problems: open an [Issue](https://github.com/AgentsDanceAI/gpu-avatar-live/issues)
 - Ideas, setups and show-and-tell: [Discussions](https://github.com/AgentsDanceAI/gpu-avatar-live/discussions)
-- Contact / collaboration: WeChat ldg859 (please mention GitHub)
+- For business inquiries, add `ldg859` on WeChat and mention GitHub.
 - Updates: X [@AgentsDanceAI](https://x.com/AgentsDanceAI)
 
 ## 🤝 Contributing

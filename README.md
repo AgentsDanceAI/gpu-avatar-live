@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <b>简体中文</b> · <a href="README.en.md">English</a> · <a href="https://dshcloud.online/blog/">官网技术博客</a>
+  <b>简体中文</b> · <a href="README.en.md">English</a> · <a href="https://dshcloud.online/blog/">官网技术博客</a> · <a href="#数字人微信交流群">微信交流群</a>
 </p>
 
 - [**RTX 5090 单卡实测**](https://dshcloud.online/blog/rtx-5090-vidu-vs-realita.html)　用同一张照片和 10 秒语音生成整段视频，Vidu S3 用了 **5.09 秒**，商汤 Realita 用了 **9.56 秒**。只计渲染耗时，取预热后三次的中位数。
@@ -551,9 +551,17 @@ WebSocket 由 worker 主动连到服务器。报到时带请求头 `X-GPU-Ticket
 
 ## 💬 交流
 
+### 数字人微信交流群
+
+用微信扫码进群，聊聊显卡选型、模型部署、口型同步和直播延迟。
+
+<img src="img/wechat-group.png" width="220" alt="用微信扫码加入 gpu-avatar-live 数字人交流群">
+
+### 其他联系方式
+
 - 用得不顺、发现 bug：提 [Issue](https://github.com/AgentsDanceAI/gpu-avatar-live/issues)
 - 玩法、部署经验、想法：到 [Discussions](https://github.com/AgentsDanceAI/gpu-avatar-live/discussions) 聊
-- 交流 / 合作：微信 ldg859（加好友请注明 GitHub）
+- 商务合作请加微信 `ldg859`，备注 GitHub
 - 关注更新：X [@AgentsDanceAI](https://x.com/AgentsDanceAI)
 
 ## 🤝 参与贡献
